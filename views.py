@@ -1,3 +1,4 @@
+from pathlib import Path
 """HTML views: reel-style dashboard and pixel-art office. Self-contained, no external assets."""
 import html, json
 
@@ -117,136 +118,10 @@ table{width:100%;border-collapse:collapse;font-size:13px} td{padding:5px 4px;bor
 def office_html(s, cfg, live=False):
     mk = s.get("market", "meme")
     data = json.dumps(s, default=str).replace("</", "<\\/")
-    labels = json.dumps(KILL_LABEL)
-    navh = nav("office", mk).replace('class="nav"', 'class="nav" style="width:960px;margin:12px auto 0"') if live else ""
-    return (OFFICE_TEMPLATE.replace("__DATA__", data).replace("__KILL__", labels).replace("__NAV__", navh)
+    navh = nav("office", mk).replace('class="nav"', 'class="nav" style="width:min(1280px,100%);margin:8px auto 0"') if live else ""
+    tmpl = Path(__file__).with_name("office_page.html").read_text()
+    return (tmpl.replace("__DATA__", data).replace("__NAV__", navh)
             .replace("__POLL__", "3000" if live else "10000"))
-
-
-OFFICE_TEMPLATE = r"""<!doctype html><html><head><meta charset=utf-8><title>Memecoin Desk - Office</title>
-<style>
-html,body{margin:0;background:#0b0e14;color:#e6e6e6;font-family:"Courier New",ui-monospace,monospace}
-#wrap{position:relative;width:960px;height:640px;margin:16px auto;image-rendering:pixelated}
-canvas{position:absolute;left:0;top:0;width:960px;height:640px;image-rendering:pixelated;image-rendering:crisp-edges}
-.tag,.bub,.cnt,.zone,.screen{position:absolute;font-weight:bold;pointer-events:none}
-.zone{font-size:11px;letter-spacing:1px;color:#fff;background:#1d2433;border:2px solid #000;padding:2px 6px;box-shadow:2px 2px 0 #000}
-.tag{font-size:11px;background:#000;color:#fff;padding:1px 5px;border:1px solid #fff;transform:translateX(-50%)}
-.cnt{font-size:11px;color:#39ff14;text-shadow:1px 1px 0 #000;transform:translateX(-50%)}
-.bub{font-size:10.5px;line-height:1.25;width:178px;background:#fff;color:#111;border:2px solid #000;padding:4px 6px;
-  box-shadow:3px 3px 0 rgba(0,0,0,.6);transform:translateX(-50%)}
-.bub:after{content:"";position:absolute;left:50%;bottom:-8px;margin-left:-6px;border:6px solid transparent;border-top-color:#000}
-.screen{left:330px;top:6px;width:300px;height:64px;background:#020;border:3px solid #333;box-shadow:0 0 0 3px #000,0 0 18px #39ff1455;
-  color:#39ff14;font-size:12px;padding:4px 8px;box-sizing:border-box;text-align:center}
-.screen .eq{font-size:20px;text-shadow:0 0 8px #39ff14}
-.neg{color:#ff3b5c!important;text-shadow:0 0 8px #ff3b5c!important}
-#foot{width:960px;margin:0 auto;color:#7a8599;font-size:12px}
-.nav .sep{color:#333;margin:0 6px}.nav a.mk{border-color:#3a2a4a;color:#c39cff}.nav a.mk.on{background:#b07cff;color:#000}
-.nav{font-size:12px;font-family:ui-monospace,monospace}.nav a{color:#9ccc65;text-decoration:none;border:1px solid #2a3a2a;padding:4px 12px;border-radius:8px;margin-right:8px}.nav a.on{background:#39ff14;color:#000}.nav span{color:#455a64;margin-left:8px}
-</style></head><body>__NAV__
-<div id=wrap><canvas id=c width=480 height=320></canvas><div id=ov></div></div>
-<div id=foot></div>
-<script>
-let S = __DATA__; const KL = __KILL__;
-const cv = document.getElementById('c'), g = cv.getContext('2d'), ov = document.getElementById('ov');
-// 3x2 room grid in 480x320 logical pixels (scaled 2x)
-const ROOMS = [
- {role:'Scout',   zone:'TRADING FLOOR - SCAN DESK', x:0,   y:40,  floor:['#2b3a55','#304263'], shirt:'#3fa7ff', hair:'#3b2416'},
- {role:'Filter',  zone:'FILTER ROOM',               x:160, y:40,  floor:['#4a2b35','#55313d'], shirt:'#ff3b5c', hair:'#111'},
- {role:'Analyst', zone:'RESEARCH / ANALYST',        x:320, y:40,  floor:['#2f4a35','#35533c'], shirt:'#b07cff', hair:'#d9a441'},
- {role:'Executor',zone:'EXECUTION DESK',            x:0,   y:180, floor:['#4a4329','#544c2f'], shirt:'#39ff14', hair:'#5a3a1a'},
- {role:'Risk',    zone:'RISK OFFICE',               x:160, y:180, floor:['#3d2f4f','#45355a'], shirt:'#ffb000', hair:'#ccc'},
- {role:'Logger',  zone:'LOG ARCHIVE',               x:320, y:180, floor:['#33383f','#3a4048'], shirt:'#00e5ff', hair:'#222'},
-];
-const R = Object.fromEntries(ROOMS.map(r=>[r.role,r]));
-function px(x,y,w,h,c){g.fillStyle=c;g.fillRect(x|0,y|0,w,h);}
-function room(r){
-  for(let ty=0;ty<140;ty+=10)for(let tx=0;tx<160;tx+=10)px(r.x+tx,r.y+ty,10,10,((tx+ty)/10)%2?r.floor[0]:r.floor[1]);
-  px(r.x,r.y,160,3,'#000');px(r.x,r.y,3,140,'#000');px(r.x+157,r.y,3,140,'#000');px(r.x,r.y+137,160,3,'#000');
-  px(r.x+66,r.y+137,28,3,r.floor[1]); // doorway
-  // plant + shelf props
-  px(r.x+8,r.y+112,10,12,'#7a4a2a');px(r.x+6,r.y+100,14,12,'#2e8b3a');px(r.x+9,r.y+96,8,6,'#3fbf4f');
-  px(r.x+132,r.y+10,20,26,'#6b4a2f');for(let i=0;i<3;i++)px(r.x+134,r.y+13+i*8,16,5,['#c0392b','#2980b9','#f1c40f'][i]);
-}
-function desk(cx,cy,glow){
-  px(cx-26,cy+8,52,16,'#8b5a2b');px(cx-26,cy+8,52,3,'#a8723d');px(cx-24,cy+24,4,8,'#5c3a1b');px(cx+20,cy+24,4,8,'#5c3a1b');
-  px(cx-12,cy-6,24,15,'#111');px(cx-10,cy-4,20,11,glow);px(cx-2,cy+9,4,3,'#333'); // monitor
-  for(let i=0;i<4;i++)px(cx-9,cy-3+i*2.5,8+((t/8+i*3)%10),1,'#0008'); // scrolling text lines
-}
-function person(cx,cy,r,typing,bob){
-  const y=cy+bob;
-  px(cx-8,y+14,16,4,'#2a2a2a'); // chair seat
-  px(cx-6,y,12,14,r.shirt);     // body
-  px(cx-5,y-10,10,10,'#f1c27d'); px(cx-5,y-11,10,4,r.hair); px(cx-6,y-9,2,5,r.hair); px(cx+4,y-9,2,5,r.hair);
-  px(cx-3,y-6,2,2,'#000');px(cx+1,y-6,2,2,'#000');
-  const a=typing?((t>>3)%2):0; px(cx-9,y+3+a,4,8,r.shirt);px(cx+5,y+3+(1-a),4,8,r.shirt);
-  px(cx-9,y+10+a,4,3,'#f1c27d');px(cx+5,y+10+(1-a),4,3,'#f1c27d');
-}
-function walker(x,y,step){
-  const b=Math.abs(Math.sin(step/4))*2;
-  px(x-5,y-b,10,12,'#39ff14');px(x-4,y-10-b,8,9,'#f1c27d');px(x-4,y-11-b,8,3,'#5a3a1a');
-  px(x-4,y+12-b,3,5+((step>>2)%2),'#223');px(x+1,y+12-b,3,5+(1-((step>>2)%2)),'#223');
-  px(x+5,y+2-b,7,9,'#fff');px(x+6,y+4-b,5,1,'#999');px(x+6,y+6-b,5,1,'#999'); // carrying an order ticket
-}
-function seat(r){return {x:r.x+80,y:r.y+78};}
-let t=0, walk=null, lastTrades=null, lastEvents='';
-function fmtK(n){n=n||0;return n>=1000?(n/1000).toFixed(1)+'k':String(n);}
-function esc(s){return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
-function say(role){
-  const a=(S.agents||{})[role]; if(!a)return 'waiting for first cycle...';
-  const sym=a.symbol?a.symbol+' ':'';
-  const m={kill:'killed '+sym+'- ',pass:'passed '+sym+'- ',buy:'bought '+sym+'- ',sell:'sold '+sym+'- ',hold:'holding '+sym+'- ',
-    reject:'passed on '+sym+'- ',approve:'like '+sym+'- ',block:'blocked '+sym+'- ',scan:'',session_end:'session done: ',session_start:'',new_day:'',skip:'skip '+sym+'- ',killswitch:'KILL SWITCH: '}[a.action];
-  let txt=(m!==undefined?m:a.action+' ')+(a.reason||''); return txt.length>120?txt.slice(0,117)+'...':txt;
-}
-function counter(role){
-  const W=S.wins||0,L=S.losses||0;
-  return {Scout:fmtK(S.pairs_scanned)+(S.market==='meme'||!S.market?' pairs':' checks'),Filter:fmtK(S.killed)+' killed ('+S.kill_rate_pct+'%)',Analyst:fmtK(S.scored)+' scored',
-    Executor:fmtK(S.trades_opened)+' trades',Risk:(S.open_positions||[]).length+' open | '+W+'W/'+L+'L',Logger:(S.last_log||[]).length?'logging':'idle'}[role];
-}
-function overlay(){
-  const pos=(S.open_positions||[]).map(o=>o.symbol+' '+(o.chg_pct>=0?'+':'')+o.chg_pct+'%').join('  ');
-  const neg=S.pnl_pct<0?' neg':'';
-  let h=`<div class="screen${neg}"><div>EQUITY · ${S.mode}</div><div class="eq${neg}">$${S.equity_usd.toFixed(2)} · ${S.multiplier.toFixed(2)}x</div><div style="font-size:10px">${S.pnl_pct>=0?'+':''}${S.pnl_pct}% · ${S.wins}W/${S.losses}L</div></div>`;
-  h+=`<div class="zone" style="left:8px;top:8px">${({meme:'MEMECOIN',futures:'FUTURES',forex:'FOREX'})[S.market||'meme']} DESK HQ${S.market_note&&S.market_note!=='open'&&S.market_note!=='24/7'?' · CLOSED':''}</div><div class="zone" style="left:690px;top:8px;max-width:250px;font-size:10px">${esc(pos||'flat - no open positions')}</div>`;
-  for(const r of ROOMS){
-    const s=seat(r), X=s.x*2, Y=s.y*2;
-    h+=`<div class="zone" style="left:${r.x*2+8}px;top:${r.y*2+8}px">${r.zone}</div>`;
-    h+=`<div class="bub" style="left:${X}px;top:${Y-118}px">${esc(say(r.role))}</div>`;
-    h+=`<div class="cnt" style="left:${X+92}px;top:${Y-14}px;background:#000a;padding:1px 4px;border:1px solid #39ff14">${esc(counter(r.role))}</div>`;
-    h+=`<div class="tag" style="left:${X}px;top:${Y+42}px">${r.role.toUpperCase()}</div>`;
-  }
-  ov.innerHTML=h;
-  document.getElementById('foot').textContent='As of '+S.as_of+' UTC · '+(location.protocol.startsWith('http')?'live: refreshing every '+(__POLL__/1000)+'s (paper trading, read-only)':'static snapshot (serve this folder over http for live refresh)');
-}
-function frame(){
-  t++; g.fillStyle='#0b0e14';g.fillRect(0,0,480,320);
-  px(0,0,480,40,'#151a24');for(let i=0;i<480;i+=16)px(i,36,8,4,'#202838'); // top wall
-  ROOMS.forEach(room);
-  // hallway arrows: Scout->Filter->Analyst->Executor->Risk->Logger
-  for(const r of ROOMS){const s=seat(r);const busy=(S.agents||{})[r.role];
-    desk(s.x,s.y-30,r.role==='Filter'?'#ff3b5c':r.role==='Executor'?'#39ff14':'#1e90ff');
-    person(s.x,s.y-8,r,!!busy,Math.round(Math.sin((t+r.x+r.y)/14)));
-  }
-  // archive cabinets in Logger room
-  const L=R.Logger;for(let i=0;i<3;i++){px(L.x+100+i*14,L.y+100,12,30,'#556');px(L.x+102+i*14,L.y+106,8,2,'#aab');px(L.x+102+i*14,L.y+116,8,2,'#aab');}
-  if(walk){ // walk from Analyst/Executor to Risk then back
-    walk.k++; const p=walk.path, seg=Math.min(p.length-2,Math.floor(walk.k/60)), f=(walk.k%60)/60;
-    const a=p[seg], b=p[seg+1]; walker(a.x+(b.x-a.x)*f, a.y+(b.y-a.y)*f, walk.k);
-    if(walk.k>=(p.length-1)*60) walk=null;
-  }
-  requestAnimationFrame(frame);
-}
-function startWalk(){const a=R.Analyst,e=R.Executor,k=R.Risk;
-  walk={k:0,path:[{x:a.x+80,y:a.y+120},{x:a.x+80,y:a.y+150},{x:e.x+80,y:e.y-10},{x:e.x+60,y:e.y+110},{x:k.x+40,y:k.y+110},{x:k.x+60,y:k.y+100}]};}
-function update(n){
-  const ev=(S.last_log||[]).filter(l=>/Executor: (buy|sell)/.test(l)).join('|');
-  if((lastTrades!==null && n.trades_opened!==lastTrades) || (ev && ev!==lastEvents)) startWalk();
-  lastTrades=n.trades_opened; lastEvents=ev; overlay();
-}
-update(S); if(S.trades_opened>0) startWalk(); setInterval(()=>{ if(!walk && S.trades_opened>0 && Math.random()<0.3) startWalk(); },15000);
-if(location.protocol.startsWith('http')) setInterval(()=>fetch('status.json?m='+(S.market||'meme')+'&t='+Date.now()).then(r=>r.json()).then(n=>{S=n;update(n);}).catch(()=>{}),__POLL__);
-frame();
-</script></body></html>"""
 
 
 def overview_html(snaps, live=True, fragment=False):

@@ -643,13 +643,48 @@ class Desk:
 
 
 # ----------------------------------------------------------------- status / dashboard
+def _event_kind(r):
+    act, reason = r.get("action") or "", (r.get("reason") or "").lower()
+    return {
+        "scan": "scout_found",
+        "kill": "filter_killed",
+        "pass": "filter_passed",
+        "defer": "filter_deferred",
+        "approve": "analyst_scored",
+        "reject": "analyst_rejected",
+        "buy": "executor_buy",
+        "block": "risk_block",
+        "hold": "risk_hold",
+        "killswitch": "risk_killswitch",
+        "new_day": "logger_write",
+        "session_start": "logger_write",
+        "session_end": "logger_write",
+        "closed": "logger_write",
+        "error": "logger_write",
+        "skip": "executor_skip",
+    }.get(act, act if act != "sell" else (
+        "risk_stop" if "hard stop" in reason else
+        "risk_trail_exit" if "trailing" in reason else
+        "executor_sell"))
+
+
+def _event(cfg, r):
+    return {
+        "id": r["id"], "ts": r["ts"], "t": local_hms(cfg, r["ts"]),
+        "kind": _event_kind(r), "agent": r["agent"], "action": r["action"],
+        "symbol": r.get("symbol"), "reason": r.get("reason"), "mint": r.get("mint"),
+    }
+
+
 def status(cfg, st=None, n_log=20):
     st = st or State(cfg)
     start = st.get("starting_equity"); eq = st.equity()
     kills = Counter({r[0][5:]: json.loads(r[1]) for r in st.db.execute("SELECT k,v FROM kv WHERE k LIKE 'kill:%'")})
     opens = st.open_positions()
     closed = [dict(r) for r in st.db.execute("SELECT * FROM positions WHERE status='closed' ORDER BY id DESC LIMIT 20")]
-    logs = [dict(r) for r in st.db.execute("SELECT ts,agent,action,symbol,reason FROM events ORDER BY id DESC LIMIT ?", (n_log,))]
+    evrows = [dict(r) for r in st.db.execute(
+        "SELECT id,ts,agent,action,mint,symbol,reason FROM events ORDER BY id DESC LIMIT ?", (max(n_log, 80),))]
+    logs = evrows  # same rows; last_log is formatted below
     agents = {a: st.get("last_action:" + a) for a in AGENTS}
     realized = sum(r[0] or 0 for r in st.db.execute("SELECT pnl_usd FROM positions WHERE status='closed'"))
     return {
@@ -676,6 +711,7 @@ def status(cfg, st=None, n_log=20):
         "api_last_session": st.get("api_stats_last_session"),
         "last_log": [f"{local_hms(cfg, l['ts'])} {l['agent']}: {l['action']} {l['symbol'] or ''} {l['reason'] or ''}".strip()
                      for l in logs],
+        "events": [_event(cfg, r) for r in evrows],
     }
 
 

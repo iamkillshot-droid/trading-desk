@@ -1,0 +1,525 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trading Desk - Office</title>
+<style>
+html,body{margin:0;background:#07080c;color:#e6e6e6;font-family:"Courier New",ui-monospace,monospace}
+#navwrap{width:min(1280px,100%);margin:8px auto 0}
+#stage{position:relative;width:min(1280px,100%);margin:0 auto 8px;aspect-ratio:640/360;background:#000;image-rendering:pixelated;image-rendering:crisp-edges;overflow:hidden;box-shadow:0 0 0 2px #000,0 0 24px #000}
+canvas{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated;image-rendering:crisp-edges}
+#hud{position:absolute;inset:0;pointer-events:none}
+.bub{position:absolute;max-width:200px;background:#fff;color:#111;border:2px solid #000;padding:4px 6px;font-size:11px;line-height:1.25;font-weight:700;box-shadow:3px 3px 0 #000;transform:translate(-50%,-100%);z-index:3}
+.bub:after{content:"";position:absolute;left:50%;bottom:-7px;margin-left:-6px;border:6px solid transparent;border-top-color:#000}
+.tag{position:absolute;transform:translate(-50%,0);background:#000;color:#fff;border:1px solid #fff;font-size:9px;padding:1px 4px;letter-spacing:1px;z-index:2}
+.emote{position:absolute;transform:translate(-50%,-100%);font-size:14px;font-weight:900;text-shadow:1px 1px 0 #000;z-index:4}
+.screen{position:absolute;left:36.5%;top:6.2%;width:27%;height:14.5%;background:#020;border:3px solid #2a2a2a;box-shadow:0 0 0 2px #000,0 0 16px #39ff1455;color:#39ff14;font-size:11px;text-align:center;padding:2px 4px;box-sizing:border-box;z-index:2}
+.screen .eq{font-size:18px;font-weight:900;text-shadow:0 0 8px #39ff14;line-height:1.1}
+.screen.neg,.screen.neg .eq{color:#ff3b5c;text-shadow:0 0 8px #ff3b5c}
+#feed{position:absolute;right:8px;bottom:8px;width:240px;max-height:38%;overflow:hidden;background:#000a;border:2px solid #1c2530;padding:4px 6px;font-size:10px;line-height:1.35;color:#9ccc65;z-index:5}
+#feed b{color:#e0f7fa;display:block;letter-spacing:1px;margin-bottom:2px}
+#feed div{border-bottom:1px dashed #1a222c;padding:1px 0}
+#closed{position:absolute;left:8px;top:8px;background:#000c;border:2px solid #ffb000;color:#ffb000;font-size:11px;padding:3px 6px;display:none;z-index:5}
+#foot{width:min(1280px,100%);margin:0 auto 16px;color:#7a8599;font-size:11px}
+</style>
+</head>
+<body>
+__NAV__
+<div id="stage">
+  <canvas id="c" width="640" height="360"></canvas>
+  <div id="hud"></div>
+  <div id="feed"><b>ACTIVITY</b></div>
+  <div id="closed"></div>
+</div>
+<div id="foot"></div>
+<script>
+const S0 = __DATA__;
+const POLL = __POLL__;
+const COLS=20, ROWS=11, TS=32;
+const DIRS={down:[0,1],up:[0,-1],left:[-1,0],right:[1,0]};
+const ROLE_PAL={
+  Scout:{shirt:'#3fa7ff',hair:'#3b2416',skin:'#f1c27d'},
+  Filter:{shirt:'#ff3b5c',hair:'#111111',skin:'#e0ac69'},
+  Analyst:{shirt:'#b07cff',hair:'#d9a441',skin:'#f1c27d'},
+  Executor:{shirt:'#39ff14',hair:'#5a3a1a',skin:'#f1c27d'},
+  Risk:{shirt:'#ffb000',hair:'#cccccc',skin:'#f1c27d'},
+  Logger:{shirt:'#00e5ff',hair:'#222222',skin:'#e8c39e'}
+};
+const TINT={meme:[20,40,80],futures:[20,70,40],forex:[70,50,20]};
+const STATIONS={
+  Scout:{desk:[3,6],sit:[3,7],meet:[4,7],face:'up'},
+  Filter:{desk:[7,6],sit:[7,7],meet:[8,7],face:'up'},
+  Analyst:{desk:[12,6],sit:[12,7],meet:[11,7],face:'up'},
+  Executor:{desk:[16,6],sit:[16,7],meet:[15,7],face:'up'},
+  Risk:{desk:[15,2],sit:[15,3],meet:[14,3],face:'up'},
+  Logger:{desk:[3,2],sit:[3,3],meet:[4,3],face:'up'}
+};
+const POI={Trash:[9,8],Coffee:[1,8],Cabinet:[2,2],Screen:[10,3],PlantL:[1,1],PlantR:[18,1]};
+const INTEREST=new Set(['scout_found','filter_killed','filter_killed_batch','filter_passed','analyst_scored','analyst_rejected','executor_buy','executor_sell','risk_stop','risk_trail_exit','risk_killswitch','logger_write']);
+
+let S=S0, lastId=0, queue=[], busy=false, feed=[], t=0;
+const blocked=new Set();
+function bk(x,y){blocked.add(x+','+y)}
+function isBlocked(x,y){return blocked.has(x+','+y)}
+// furniture (desks 2x1, cabinets, cooler, trash stay walkable around)
+for(const r of Object.values(STATIONS)){bk(r.desk[0],r.desk[1]); bk(r.desk[0]+1,r.desk[1]);}
+bk(1,1);bk(18,1);bk(18,9);bk(1,9); // plants
+bk(1,2); // cabinet occupies 1,2 but Logger walks to 2,2
+// walls are out of walk range
+
+function walkable(x,y){
+  if(x<1||y<1||x>COLS-2||y>ROWS-2) return false;
+  return !isBlocked(x,y);
+}
+function astar(sx,sy,gx,gy){
+  if(sx===gx&&sy===gy) return [];
+  const key=(x,y)=>x+','+y;
+  const open=[{x:sx,y:sy,g:0,f:Math.abs(gx-sx)+Math.abs(gy-sy),p:null}];
+  const seen=new Map([[key(sx,sy),0]]);
+  const dirs=[[0,-1],[0,1],[-1,0],[1,0]];
+  while(open.length){
+    open.sort((a,b)=>a.f-b.f);
+    const cur=open.shift();
+    if(cur.x===gx&&cur.y===gy){
+      const path=[];
+      for(let n=cur;n&&n.p;n=n.p) path.push({x:n.x,y:n.y});
+      return path.reverse();
+    }
+    for(const [dx,dy] of dirs){
+      const x=cur.x+dx,y=cur.y+dy;
+      if((x!==gx||y!==gy)&&!walkable(x,y)) continue;
+      const g=cur.g+1,k=key(x,y);
+      if(seen.has(k)&&seen.get(k)<=g) continue;
+      seen.set(k,g);
+      open.push({x,y,g,f:g+Math.abs(gx-x)+Math.abs(gy-y),p:cur});
+    }
+  }
+  return [];
+}
+
+const agents={};
+for(const [name,st] of Object.entries(STATIONS)){
+  agents[name]={name,x:st.sit[0]*TS+TS/2,y:st.sit[1]*TS+TS-2,tx:st.sit[0],ty:st.sit[1],dir:st.face,pose:'idle',frame:0,carry:null,say:null,emote:null,until:0};
+}
+
+function px(g,x,y,w,h,c){g.fillStyle=c;g.fillRect(x|0,y|0,w,h)}
+function tileAt(tx,ty){return [tx*TS,ty*TS]}
+
+function drawRoom(g){
+  const tint=TINT[S.market||'meme']||TINT.meme;
+  // floor
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    const base=((x+y)&1)?[68,80,98]:[46,56,70];
+    px(g,x*TS,y*TS,TS,TS,`rgb(${base[0]+tint[0]/6|0},${base[1]+tint[1]/6|0},${base[2]+tint[2]/6|0})`);
+  }
+  // outer walls
+  for(let x=0;x<COLS;x++){px(g,x*TS,0,TS,TS,'#1a1520');px(g,x*TS,(ROWS-1)*TS,TS,TS,'#1a1520')}
+  for(let y=0;y<ROWS;y++){px(g,0,y*TS,TS,TS,'#1a1520');px(g,(COLS-1)*TS,y*TS,TS,TS,'#1a1520')}
+  // baseboard
+  px(g,TS,TS-3, (COLS-2)*TS, 3, '#0d0b10');
+  // windows on north wall
+  for(const wx of [2,4,15,17]){
+    px(g,wx*TS+4,4,TS-8,TS-10,'#6ec8ff');
+    px(g,wx*TS+4,4,TS-8,8,'#cdeeff');
+    px(g,wx*TS+TS/2-1,4,2,TS-10,'#1a1520');
+  }
+  // wall screen bezel (HTML sits on top)
+  px(g,7*TS+4, 4, 6*TS-8, TS+8, '#111');
+  // plants
+  function plant(tx,ty){
+    const [x,y]=tileAt(tx,ty);
+    px(g,x+11,y+18,10,12,'#7a4a2a'); px(g,x+8,y+8,16,14,'#2e8b3a'); px(g,x+12,y+4,8,8,'#3fbf4f');
+  }
+  plant(1,1); plant(18,1); plant(18,9); plant(1,9);
+  // filing cabinets
+  const [cx,cy]=tileAt(1,2);
+  px(g,cx+6,cy+4,22,28,'#5a6573'); px(g,cx+8,cy+8,18,6,'#9aa3ad'); px(g,cx+8,cy+16,18,6,'#9aa3ad'); px(g,cx+16,cy+10,4,2,'#222');
+  // coffee / cooler
+  const [kx,ky]=tileAt(1,8);
+  px(g,kx+8,ky+6,16,24,'#cfd8dc'); px(g,kx+10,ky+2,12,10,'#4fc3f7'); px(g,kx+16,ky+20,6,8,'#fff'); px(g,kx+22,ky+18,6,4,'#8d6e63');
+  // trash
+  const [trx,try_]=tileAt(9,8);
+  px(g,trx+8,try_+10,16,18,'#263238'); px(g,trx+6,try_+6,20,5,'#90a4ae'); px(g,trx+12,try_+2,8,6,'#78909c');
+  // desks + monitors
+  for(const [name,st] of Object.entries(STATIONS)){
+    const [x,y]=tileAt(st.desk[0],st.desk[1]);
+    px(g,x+2,y+10,TS*2-8,18,'#8b5a2b'); px(g,x+2,y+10,TS*2-8,3,'#c4894a');
+    px(g,x+6,y+28,4,6,'#5c3a1b'); px(g,x+TS*2-14,y+28,4,6,'#5c3a1b');
+    const glow=name==='Filter'?'#ff3b5c':name==='Executor'?'#39ff14':name==='Risk'?'#ffb000':'#3fa7ff';
+    px(g,x+TS-14,y-2,28,16,'#111'); px(g,x+TS-12,y,24,12,glow);
+    // scan lines
+    for(let i=0;i<4;i++) px(g,x+TS-10,y+2+i*3, 8+((t/8+i*5)%10),1,'#0008');
+    if(name==='Analyst'){ // tiny chart on desk
+      px(g,x+4,y+14,10,8,'#fff'); px(g,x+5,y+19,8,1,'#b07cff');
+    }
+  }
+}
+
+function drawChar(g, a){
+  const pal=ROLE_PAL[a.name];
+  const x=a.x, y=a.y;
+  const bob=(a.pose==='idle'||a.pose==='type'||a.pose==='talk')?Math.round(Math.sin((t+x)/14)):0;
+  const walkFrame=(a.pose==='walk')?((t>>3)&3):0;
+  const dir=a.dir||'down';
+  // shadow
+  px(g,x-7,y-2,14,4,'#0006');
+  const top=y-16+bob;
+  // legs
+  const lg='#223';
+  if(a.pose==='walk'){
+    const s=walkFrame%2;
+    if(dir==='left'||dir==='right'){
+      px(g,x-4,y-8,3,8+s,lg); px(g,x+1,y-8,3,8+(1-s),lg);
+    } else {
+      px(g,x-3,y-7,3,7+s,lg); px(g,x,y-7,3,7+(1-s),lg);
+    }
+  } else {
+    px(g,x-4,y-8,3,8,lg); px(g,x+1,y-8,3,8,lg);
+  }
+  // body
+  px(g,x-6,top+6,12,10,pal.shirt);
+  // head
+  px(g,x-5,top-4,10,10,pal.skin);
+  px(g,x-5,top-6,10,5,pal.hair);
+  if(dir!=='up'){ px(g,x-6,top-2,2,5,pal.hair); px(g,x+4,top-2,2,5,pal.hair); }
+  // face
+  if(dir==='up'){
+    px(g,x-5,top-6,10,8,pal.hair);
+  } else if(dir==='left'){
+    px(g,x-3,top+1,2,2,'#000');
+  } else if(dir==='right'){
+    px(g,x+1,top+1,2,2,'#000');
+  } else {
+    px(g,x-3,top+1,2,2,'#000'); px(g,x+1,top+1,2,2,'#000');
+  }
+  // arms
+  const typ=(a.pose==='type')?((t>>3)&1):0;
+  const talk=a.pose==='talk'?1:0;
+  if(dir==='left'||dir==='right'){
+    const fwd=dir==='right'?1:-1;
+    px(g,x-2+fwd*7,top+8,3,8,pal.shirt);
+    px(g,x-2-fwd*6,top+8+(a.pose==='walk'?walkFrame%2:0),3,8,pal.shirt);
+  } else {
+    px(g,x-8,top+8+typ,4,7,pal.shirt); px(g,x+4,top+8+(1-typ)+talk,4,7-talk,pal.shirt);
+    px(g,x-8,top+14+typ,4,3,pal.skin); px(g,x+4,top+14+(1-typ),4,3,pal.skin);
+  }
+  // job props
+  if(a.pose!=='walk'){
+    if(a.name==='Scout'){ // magnifier
+      px(g,x+7,top+4,6,6,'#ddd'); px(g,x+9,top+6,2,2,'#3fa7ff'); px(g,x+11,top+9,4,2,'#8d6e63');
+    }
+    if(a.name==='Filter' && a.pose==='idle'){ // stamp
+      px(g,x+7,top+8,6,5,'#c62828');
+    }
+    if(a.name==='Risk'){ // shield pip
+      px(g,x+8,top+6,5,7,'#ffb000');
+    }
+    if(a.name==='Logger'){ // notepad
+      px(g,x+7,top+8,6,7,'#fff'); px(g,x+8,top+10,4,1,'#333');
+    }
+  }
+  // carry
+  if(a.carry==='coin'){ px(g,x+8,top-2,7,7,'#ffd54f'); px(g,x+10,top,3,3,'#ffb300'); }
+  if(a.carry==='paper'){ px(g,x+8,top-4,7,9,'#fffde7'); px(g,x+9,top-2,5,1,'#bbb'); px(g,x+9,top+1,5,1,'#bbb'); }
+  if(a.carry==='ticket'){ px(g,x+8,top-2,8,6,'#fff'); px(g,x+9,top,6,1,'#39ff14'); }
+}
+
+function hud(){
+  const hud=document.getElementById('hud');
+  const stg=document.getElementById('stage');
+  const sx=stg.clientWidth/640, sy=stg.clientHeight/360;
+  let html='';
+  // wall screen is CSS .screen
+  for(const a of Object.values(agents)){
+    const X=a.x*sx, Y=(a.y-18)*sy;
+    html+=`<div class="tag" style="left:${a.x*sx}px;top:${(a.y+4)*sy}px">${a.name.toUpperCase()}</div>`;
+    if(a.say) html+=`<div class="bub" style="left:${a.x*sx}px;top:${(a.y-22)*sy}px">${esc(a.say)}</div>`;
+    if(a.emote) html+=`<div class="emote" style="left:${(a.x+10)*sx}px;top:${(a.y-28)*sy}px">${a.emote}</div>`;
+  }
+  hud.innerHTML=html;
+  const neg=S.pnl_pct<0;
+  let sc=document.getElementById('wallscreen');
+  if(!sc){ sc=document.createElement('div'); sc.id='wallscreen'; sc.className='screen'; stg.appendChild(sc); }
+  sc.className='screen'+(neg?' neg':'');
+  const pos=(S.open_positions||[]).map(o=>o.symbol+' '+(o.chg_pct>=0?'+':'')+o.chg_pct+'%').join(' · ')||'flat';
+  sc.innerHTML=`<div>EQUITY · ${S.mode||'PAPER'} · ${(S.market||'meme').toUpperCase()}</div><div class="eq">$${(S.equity_usd||0).toFixed(2)} · ${(S.multiplier||1).toFixed(2)}x</div><div>${S.pnl_pct>=0?'+':''}${S.pnl_pct}% · ${S.wins||0}W/${S.losses||0}L · ${pos}</div>`;
+  const note=S.market_note;
+  const cl=document.getElementById('closed');
+  if(note && note!=='open' && note!=='24/7'){ cl.style.display='block'; cl.textContent=note; } else cl.style.display='none';
+}
+
+function esc(s){return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function short(s,n){s=String(s||'');return s.length>(n||90)?s.slice(0,n-1)+'…':s}
+function addFeed(line){
+  feed.unshift(line); if(feed.length>8) feed.pop();
+  document.getElementById('feed').innerHTML='<b>ACTIVITY</b>'+feed.map(x=>'<div>'+esc(x)+'</div>').join('');
+}
+
+const SKIP=new Set(['risk_hold','filter_deferred','executor_skip','risk_block']);
+function interesting(e){return e && INTEREST.has(e.kind) && !SKIP.has(e.kind)}
+
+function scriptFor(e){
+  const sym=e.symbol?e.symbol+' ':'';
+  const why=short(e.reason||'',80);
+  switch(e.kind){
+    case 'scout_found':
+      return [
+        {t:'carry',who:'Scout',item:'coin'},
+        {t:'walk',who:'Scout',to:'FilterMeet'},
+        {t:'face',a:'Scout',b:'Filter'},
+        {t:'say',who:'Scout',text:short(why||'found new pairs',70),emote:'!',ms:1600},
+        {t:'say',who:'Filter',text:'on it',emote:'?',ms:900},
+        {t:'carry',who:'Scout',item:null},
+        {t:'walk',who:'Scout',to:'Scout'}
+      ];
+    case 'filter_killed':
+    case 'filter_killed_batch':
+      return [
+        {t:'carry',who:'Filter',item:'paper'},
+        {t:'walk',who:'Filter',to:'Trash'},
+        {t:'pose',who:'Filter',pose:'talk'},
+        {t:'say',who:'Filter',text:e.kind==='filter_killed_batch'
+          ?('killed '+e.count+' this minute'+(e.sample?': '+e.sample:''))
+          :('killed '+sym+'- '+why),emote:'X',ms:1800},
+        {t:'carry',who:'Filter',item:null},
+        {t:'walk',who:'Filter',to:'Filter'}
+      ];
+    case 'filter_passed':
+      return [
+        {t:'carry',who:'Filter',item:'paper'},
+        {t:'walk',who:'Filter',to:'AnalystMeet'},
+        {t:'face',a:'Filter',b:'Analyst'},
+        {t:'say',who:'Filter',text:'passed '+sym+'- '+why,emote:'$',ms:1600},
+        {t:'say',who:'Analyst',text:"I'll score it",emote:'?',ms:900},
+        {t:'carry',who:'Filter',item:null},{t:'carry',who:'Analyst',item:'paper'},
+        {t:'walk',who:'Filter',to:'Filter'},
+        {t:'walk',who:'Analyst',to:'Analyst'},
+        {t:'carry',who:'Analyst',item:null}
+      ];
+    case 'analyst_scored':
+      return [
+        {t:'carry',who:'Analyst',item:'ticket'},
+        {t:'walk',who:'Analyst',to:'ExecutorMeet'},
+        {t:'face',a:'Analyst',b:'Executor'},
+        {t:'say',who:'Analyst',text:sym+why,emote:'$',ms:1800},
+        {t:'say',who:'Executor',text:'on the book',emote:'!',ms:900},
+        {t:'carry',who:'Analyst',item:null},{t:'carry',who:'Executor',item:'ticket'},
+        {t:'walk',who:'Analyst',to:'Analyst'}
+      ];
+    case 'analyst_rejected':
+      return [
+        {t:'pose',who:'Analyst',pose:'talk'},
+        {t:'say',who:'Analyst',text:'passed on '+sym+'- '+why,emote:'X',ms:1600}
+      ];
+    case 'executor_buy':
+      return [
+        {t:'carry',who:'Executor',item:'ticket'},
+        {t:'walk',who:'Executor',to:'RiskMeet'},
+        {t:'face',a:'Executor',b:'Risk'},
+        {t:'say',who:'Executor',text:sym+why,emote:'$',ms:1800},
+        {t:'say',who:'Risk',text:"I'll watch the stop",emote:'!',ms:1000},
+        {t:'carry',who:'Executor',item:null},
+        {t:'walk',who:'Executor',to:'Executor'}
+      ];
+    case 'executor_sell':
+    case 'risk_stop':
+    case 'risk_trail_exit':
+    case 'risk_killswitch':
+      return [
+        {t:'walk',who:'Risk',to:'Screen'},
+        {t:'pose',who:'Risk',pose:'talk'},
+        {t:'say',who:'Risk',text:(e.kind==='risk_stop'?'STOP ':e.kind==='risk_trail_exit'?'TRAIL EXIT ':e.kind==='risk_killswitch'?'KILL SWITCH ':'close ')+sym+why,emote:e.kind==='risk_trail_exit'?'$':'X',ms:2000},
+        {t:'walk',who:'Risk',to:'ExecutorMeet'},
+        {t:'face',a:'Risk',b:'Executor'},
+        {t:'say',who:'Executor',text:'got it',ms:800},
+        {t:'walk',who:'Risk',to:'Risk'}
+      ];
+    case 'logger_write':
+      return [
+        {t:'carry',who:'Logger',item:'paper'},
+        {t:'walk',who:'Logger',to:'Cabinet'},
+        {t:'say',who:'Logger',text:short(why||'filing notes',70),ms:1200},
+        {t:'carry',who:'Logger',item:null},
+        {t:'walk',who:'Logger',to:'Logger'}
+      ];
+    default:
+      return [];
+  }
+}
+
+function destOf(label, who){
+  if(STATIONS[label]) return STATIONS[label].sit;
+  if(label.endsWith('Meet')){
+    const n=label.replace('Meet','');
+    return STATIONS[n].meet;
+  }
+  if(POI[label]) return POI[label];
+  return STATIONS[who].sit;
+}
+
+let step=null, script=[], scriptI=0, stepT=0;
+
+function faceTowards(a,x,y){
+  const dx=x-a.x, dy=y-a.y;
+  if(Math.abs(dx)>Math.abs(dy)) a.dir=dx<0?'left':'right';
+  else a.dir=dy<0?'up':'down';
+}
+
+function startStep(s){
+  step=s; stepT=0;
+  if(s.t==='carry'){ agents[s.who].carry=s.item; step=null; return }
+  if(s.t==='pose'){ agents[s.who].pose=s.pose; step=null; return }
+  if(s.t==='say'){
+    agents[s.who].say=s.text; agents[s.who].emote=s.emote||null; agents[s.who].pose='talk';
+    addFeed(`${agents[s.who].name}: ${s.text}`);
+    s.dur=s.ms||1600;
+    return;
+  }
+  if(s.t==='face'){
+    const A=agents[s.a], B=agents[s.b];
+    faceTowards(A,B.x,B.y); faceTowards(B,A.x,A.y);
+    A.pose=B.pose='talk';
+    step=null; return;
+  }
+  if(s.t==='walk'){
+    const a=agents[s.who];
+    const [gx,gy]=destOf(s.to,s.who);
+    const sx=Math.round((a.x-TS/2)/TS), sy=Math.round((a.y-TS+2)/TS);
+    a.path=astar(sx,sy,gx,gy);
+    a.pathI=0; a.pose=a.path.length?'walk':'idle';
+    if(!a.path.length){ a.x=gx*TS+TS/2; a.y=gy*TS+TS-2; a.tx=gx;a.ty=gy; a.pose='idle'; step=null; }
+    return;
+  }
+}
+
+function tickStep(dt){
+  if(!step){
+    if(scriptI>=script.length){ script=[]; return true; }
+    startStep(script[scriptI++]);
+    if(!step && scriptI>=script.length && !script.length) return true;
+    return false;
+  }
+  stepT+=dt;
+  if(step.t==='say'){
+    if(stepT>=step.dur){
+      agents[step.who].say=null; agents[step.who].emote=null;
+      if(agents[step.who].pose==='talk') agents[step.who].pose='idle';
+      step=null;
+    }
+    return false;
+  }
+  if(step.t==='walk'){
+    const a=agents[step.who];
+    const speed=78; // px / sec
+    while(a.path && a.pathI<a.path.length){
+      const n=a.path[a.pathI];
+      const tx=n.x*TS+TS/2, ty=n.y*TS+TS-2;
+      const dx=tx-a.x, dy=ty-a.y, dist=Math.hypot(dx,dy);
+      if(dist<1){ a.x=tx;a.y=ty;a.tx=n.x;a.ty=n.y; a.pathI++; continue; }
+      const m=Math.min(dist, speed*dt/1000);
+      a.x+=dx/dist*m; a.y+=dy/dist*m;
+      faceTowards(a,tx,ty);
+      a.pose='walk';
+      return false;
+    }
+    a.pose='idle'; a.path=null; step=null;
+  }
+  return false;
+}
+
+function enqueueFrom(events, initial){
+  const ev=(events||[]).slice().sort((a,b)=>a.id-b.id);
+  const fresh=ev.filter(e=>e.id>lastId && interesting(e));
+  if(fresh.length) lastId=Math.max(lastId, ...fresh.map(e=>e.id));
+  else return;
+  // summarize piled filter kills / scout scans
+  const out=[];
+  let kills=[], found=[];
+  const flushK=()=>{
+    if(!kills.length) return;
+    if(kills.length>=4){
+      const top={}; for(const k of kills){ const r=(k.reason||'kill').split(' ').slice(0,4).join(' '); top[r]=(top[r]||0)+1; }
+      const sample=Object.entries(top).sort((a,b)=>b[1]-a[1])[0][0];
+      out.push({kind:'filter_killed_batch',id:kills[kills.length-1].id,count:kills.length,sample,reason:sample,symbol:kills[0].symbol});
+    } else out.push(...kills);
+    kills=[];
+  };
+  const flushF=()=>{
+    if(!found.length) return;
+    out.push(found.length>=3?{...found[found.length-1],reason:found[found.length-1].reason||('found '+found.length+' scans')}:found[found.length-1]);
+    found=[];
+  };
+  for(const e of fresh){
+    if(e.kind==='filter_killed'){ flushF(); kills.push(e); continue; }
+    if(e.kind==='scout_found'){ flushK(); found.push(e); continue; }
+    flushK(); flushF(); out.push(e);
+  }
+  flushK(); flushF();
+  if(initial && out.length>5) out.splice(0, out.length-5); // first paint: last few only
+  queue.push(...out);
+}
+
+function kick(){
+  if(busy || !queue.length) return;
+  const e=queue.shift();
+  script=scriptFor(e); scriptI=0; step=null; busy=!!script.length;
+  if(!busy) kick();
+}
+
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(50, now-last); last=now; t++;
+  const g=document.getElementById('c').getContext('2d');
+  g.imageSmoothingEnabled=false;
+  drawRoom(g);
+  // idle job poses when not walking
+  for(const a of Object.values(agents)){
+    if(a.pose==='idle' || a.pose==='type'){
+      if(a.name==='Executor' || a.name==='Logger' || a.name==='Analyst') a.pose='type';
+      else a.pose='idle';
+    }
+  }
+  if(busy){
+    const done=tickStep(dt);
+    if(done){ busy=false; // go home safety
+      for(const [n,a] of Object.entries(agents)){
+        if(a.pose==='walk') continue;
+        a.say=null; a.emote=null;
+      }
+      kick();
+    }
+  } else {
+    kick();
+  }
+  // draw agents back-to-front
+  Object.values(agents).sort((p,q)=>p.y-q.y).forEach(a=>drawChar(g,a));
+  hud();
+  requestAnimationFrame(frame);
+}
+
+function applyStatus(n, initial){
+  S=n;
+  enqueueFrom(n.events||[], initial);
+  if(!busy) kick();
+  document.getElementById('foot').textContent=
+    'As of '+(S.as_of||'')+' · '+(location.protocol.startsWith('http')?'live, polling every '+(POLL/1000)+'s':'static snapshot')+' · paper trading, read-only';
+}
+
+applyStatus(S, true);
+// if we already had events, lastId is set; if none, still idle
+requestAnimationFrame(frame);
+
+if(location.protocol.startsWith('http')){
+  const q=new URLSearchParams(location.search);
+  const m=q.get('m')||S.market||'meme';
+  setInterval(()=>{
+    fetch('/status.json?m='+encodeURIComponent(m)+'&t='+Date.now())
+      .then(r=>r.ok?r.json():null)
+      .then(n=>{ if(n) applyStatus(n,false); })
+      .catch(()=>{});
+  }, +POLL||3000);
+}
+</script>
+</body>
+</html>
