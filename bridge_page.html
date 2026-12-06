@@ -1,0 +1,529 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trading Desk - Bridge</title>
+<style>
+html,body{margin:0;background:#05060b;color:#e6e6e6;font-family:"Courier New",ui-monospace,monospace}
+.nav{width:min(1280px,100%);margin:8px auto 0;font-size:12px}
+.nav a{color:#9ccc65;text-decoration:none;border:1px solid #2a3a2a;padding:4px 12px;border-radius:8px;margin-right:8px;display:inline-block}
+.nav a.on{background:#39ff14;color:#000}
+.nav a.mk{border-color:#3a2a4a;color:#c39cff}
+.nav a.mk.on{background:#b07cff;color:#000}
+.nav .sep{color:#555;margin:0 8px}
+.nav span{color:#455a64;margin-left:8px}
+#stage{position:relative;width:min(1280px,100%);margin:0 auto 8px;aspect-ratio:640/360;background:#000;image-rendering:pixelated;overflow:hidden;box-shadow:0 0 0 2px #000,0 0 28px #00e5ff33}
+canvas{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated;image-rendering:crisp-edges}
+#hud{position:absolute;inset:0;pointer-events:none}
+.bub{position:absolute;max-width:210px;background:#0a1220;color:#c8f7ff;border:2px solid #4fc3f7;padding:4px 6px;font-size:10px;line-height:1.25;font-weight:700;box-shadow:3px 3px 0 #000,0 0 10px #4fc3f766;transform:translate(-50%,-100%);z-index:3}
+.bub:after{content:"";position:absolute;left:50%;bottom:-7px;margin-left:-6px;border:6px solid transparent;border-top-color:#4fc3f7}
+.tag{position:absolute;transform:translate(-50%,0);background:#000c;color:#fff;border:1px solid #4fc3f7;font-size:8px;padding:1px 4px;letter-spacing:1px;z-index:2}
+.emote{position:absolute;transform:translate(-50%,-100%);font-size:14px;font-weight:900;text-shadow:1px 1px 0 #000;z-index:4}
+#log{position:absolute;right:8px;bottom:8px;width:230px;max-height:36%;overflow:hidden;background:#000c;border:2px solid #1b4;padding:4px 6px;font-size:10px;line-height:1.3;color:#9ccc65;z-index:5}
+#log b{color:#39ff14;display:block;letter-spacing:1px;margin-bottom:2px}
+#log div{border-bottom:1px dashed #143;padding:1px 0;color:#b2ff59}
+#alert{position:absolute;right:8px;top:8px;padding:3px 8px;border:2px solid #39ff14;color:#39ff14;font-size:11px;letter-spacing:2px;background:#000c;z-index:5;display:none}
+#alert.yellow{border-color:#ffb000;color:#ffb000}
+#alert.red{border-color:#ff3b5c;color:#ff3b5c;box-shadow:0 0 12px #ff3b5c}
+#foot{width:min(1280px,100%);margin:0 auto 16px;color:#7a8599;font-size:11px}
+</style>
+</head>
+<body>
+__NAV__
+<div id="stage">
+  <canvas id="c" width="640" height="360"></canvas>
+  <div id="hud"></div>
+  <div id="log"><b>CAPTAIN'S LOG</b></div>
+  <div id="alert">ALERT</div>
+</div>
+<div id="foot"></div>
+<script>
+const S0 = __DATA__;
+const POLL = __POLL__;
+const PAL = {
+  Scout:{shirt:'#3fa7ff',hair:'#3b2416',skin:'#f1c27d',trim:'#81d4fa'},
+  Filter:{shirt:'#ff3b5c',hair:'#111',skin:'#e0ac69',trim:'#ef9a9a'},
+  Analyst:{shirt:'#b07cff',hair:'#d9a441',skin:'#f1c27d',trim:'#ce93d8'},
+  Executor:{shirt:'#39ff14',hair:'#5a3a1a',skin:'#f1c27d',trim:'#b9f6ca'},
+  Risk:{shirt:'#ffb000',hair:'#ccc',skin:'#f1c27d',trim:'#ffe082'},
+  Logger:{shirt:'#00e5ff',hair:'#222',skin:'#e8c39e',trim:'#80deea'}
+};
+const STATIONS = {
+  Scout:    {x:108,y:252, label:'SENSORS',  sub:'NAV'},
+  Filter:   {x:200,y:214, label:'SHIELDS',  sub:'DEFENSE'},
+  Analyst:  {x:278,y:196, label:'SCIENCE',  sub:'ANALYSIS'},
+  Executor: {x:362,y:196, label:'WEAPONS',  sub:'HELM'},
+  Risk:     {x:440,y:214, label:'ENGINEERING', sub:'DAMAGE'},
+  Logger:   {x:532,y:252, label:'COMMS',    sub:"CAPTAIN'S LOG"}
+};
+const CAPTAIN = {x:320, y:286};
+const INTEREST = new Set(['scout_found','filter_killed','filter_killed_batch','filter_passed','analyst_scored','analyst_rejected','executor_buy','executor_sell','risk_stop','risk_trail_exit','risk_killswitch','logger_write']);
+const SKIP = new Set(['risk_hold','filter_deferred','executor_skip','risk_block']);
+
+let S = S0, lastId = 0, queue = [], busy = false, t = 0, last = performance.now();
+let stars = [], blips = [], booms = [], torps = [], floaters = [], shieldFlash = 0, alertFlash = 0, radarA = 0;
+const logLines = [];
+
+(function seedStars(){
+  for(let i=0;i<90;i++) stars.push({x:Math.random()*640, y:Math.random()*118, z:0.3+Math.random()*1.4, s:1+Math.random()*1.5});
+})();
+
+const agents = {};
+for(const [n,st] of Object.entries(STATIONS)){
+  agents[n] = {name:n, x:st.x, y:st.y, hx:st.x, hy:st.y, dir:'up', pose:'idle', carry:null, say:null, emote:null, path:null};
+}
+
+function px(g,x,y,w,h,c){ g.fillStyle=c; g.fillRect(x|0,y|0,w,h); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function short(s,n){ s=String(s||''); return s.length>(n||90)?s.slice(0,n-1)+'…':s; }
+
+function marketTint(){
+  return {meme:[80,30,110], futures:[20,50,120], forex:[120,70,20]}[S.market||'meme'] || [20,50,120];
+}
+function alertLevel(){
+  if(S.killswitch || alertFlash>0) return 'red';
+  const lim = S.daily_loss_limit_pct || 15;
+  const d = S.daily_pnl_pct;
+  if(typeof d==='number' && d <= -(lim/2)) return 'yellow';
+  if((S.pnl_pct||0) <= -(lim/2)) return 'yellow';
+  return 'green';
+}
+
+function addLog(line){
+  logLines.unshift(line);
+  if(logLines.length>8) logLines.pop();
+  document.getElementById('log').innerHTML = '<b>CAPTAIN\'S LOG</b>' + logLines.map(x=>'<div>'+esc(x)+'</div>').join('');
+}
+
+/* ---------- drawing ---------- */
+function drawStarfield(g){
+  const [tr,tg,tb] = marketTint();
+  // space
+  px(g,0,0,640,128,'#02040c');
+  // nebula wash
+  for(let i=0;i<6;i++){
+    const x=((t*0.15+i*90)%700)-40, y=10+i*14;
+    g.fillStyle=`rgba(${tr},${tg},${tb},${0.07+i*0.015})`;
+    g.beginPath(); g.ellipse(x,y,90,18,0,0,7); g.fill();
+  }
+  for(const s of stars){
+    s.x -= s.z*0.35; if(s.x<0){ s.x=640; s.y=Math.random()*118; }
+    const a = 0.5+0.5*Math.sin((t+s.x)*0.05);
+    px(g,s.x,s.y,s.s,s.s, `rgba(220,230,255,${0.4+a*0.6})`);
+  }
+  // viewscreen bezel
+  px(g,14,4,612,4,'#1a2230'); px(g,14,120,612,4,'#1a2230');
+  px(g,14,4,4,120,'#1a2230'); px(g,622,4,4,120,'#1a2230');
+  // scanlines
+  for(let y=8;y<120;y+=3) px(g,18,y,600,1,'#ffffff06');
+}
+
+function drawHUD(g){
+  const neg = (S.pnl_pct||0)<0;
+  const col = neg?'#ff3b5c':'#39ff14';
+  g.font='bold 9px monospace'; g.fillStyle='#8fa'; g.fillText('MAIN VIEWSCREEN  ·  '+(S.mode||'PAPER')+'  ·  '+(S.market||'meme').toUpperCase(), 24, 18);
+  g.font='bold 20px monospace'; g.fillStyle=col; g.shadowColor=col; g.shadowBlur=8;
+  g.fillText('$'+(S.equity_usd||0).toFixed(2)+'   '+(S.multiplier||1).toFixed(2)+'x', 24, 42);
+  g.shadowBlur=0;
+  g.font='bold 11px monospace';
+  g.fillText((S.pnl_pct>=0?'+':'')+(S.pnl_pct||0)+'%   '+(S.wins||0)+'W / '+(S.losses||0)+'L', 24, 58);
+  const pos=(S.open_positions||[]).map(o=>o.symbol+' '+(o.chg_pct>=0?'+':'')+o.chg_pct+'%').join('  ')||'NO CONTACTS';
+  g.fillStyle='#9ad'; g.font='9px monospace'; g.fillText('CONTACTS  '+pos, 24, 72);
+  // radar (Scout)
+  const rx=86, ry=86, rr=28;
+  g.strokeStyle='#3fa7ff88'; g.lineWidth=1; g.beginPath(); g.arc(rx,ry,rr,0,7); g.stroke();
+  g.beginPath(); g.arc(rx,ry,rr*0.6,0,7); g.stroke();
+  g.strokeStyle='#3fa7ff'; g.beginPath(); g.moveTo(rx,ry); g.lineTo(rx+Math.cos(radarA)*rr, ry+Math.sin(radarA)*rr); g.stroke();
+  radarA += 0.06;
+  g.fillStyle='#3fa7ff'; g.fillText('SENSORS', rx-16, ry+rr+10);
+  // shield arc along bottom of viewscreen
+  g.strokeStyle = shieldFlash>0 ? '#ff3b5c' : '#39ff14aa';
+  g.lineWidth = shieldFlash>0?3:2;
+  g.beginPath(); g.moveTo(40,114); g.quadraticCurveTo(320,128,600,114); g.stroke();
+  g.lineWidth=1;
+  g.fillStyle='#39ff14aa'; g.font='8px monospace'; g.fillText('FWD SHIELDS', 280, 112);
+}
+
+function drawDeck(g){
+  const [tr,tg,tb]=marketTint();
+  // deck plates
+  for(let y=124;y<360;y+=16) for(let x=0;x<640;x+=16){
+    const on=((x+y)&16);
+    px(g,x,y,16,16, on?`rgb(${18+tr/18|0},${20+tg/18|0},${28+tb/18|0})`:`rgb(${14+tr/22|0},${16+tg/22|0},${24+tb/22|0})`);
+  }
+  // bulkhead under viewscreen
+  px(g,0,124,640,10,'#121822'); px(g,0,132,640,2,'#4fc3f744');
+  // ribbing
+  for(const x of [0, 80, 160, 240, 400, 480, 560, 632]) px(g,x,124,8,236,'#0b0e16');
+  // floor glow from stations
+  for(const st of Object.values(STATIONS)){
+    g.fillStyle='rgba(79,195,247,0.08)';
+    g.beginPath(); g.ellipse(st.x, st.y+2, 28, 10, 0, 0, 7); g.fill();
+  }
+  // captain's chair
+  px(g, CAPTAIN.x-14, CAPTAIN.y-16, 28, 14, '#1c2838');
+  px(g, CAPTAIN.x-16, CAPTAIN.y-6, 32, 10, '#2a3a4e');
+  px(g, CAPTAIN.x-8, CAPTAIN.y-26, 16, 12, '#15202c'); // headrest
+  g.fillStyle='#4fc3f7'; g.font='7px monospace'; g.fillText('HELM', CAPTAIN.x-10, CAPTAIN.y+12);
+  // consoles in front of each station (facing the screen)
+  for(const [name,st] of Object.entries(STATIONS)){
+    const col=PAL[name].trim;
+    px(g, st.x-18, st.y-22, 36, 12, '#151c28');
+    px(g, st.x-16, st.y-20, 32, 8, col);
+    for(let i=0;i<3;i++) px(g, st.x-12+i*8, st.y-18, 6, 4, ((t>>3)+i)%3===0?'#fff': '#0b0e16');
+  }
+}
+
+function drawChar(g,a){
+  const pal=PAL[a.name];
+  const bob=(a.pose==='walk')?0:Math.round(Math.sin((t+a.x)/14));
+  const x=a.x, y=a.y+bob;
+  const walk=((t>>3)&3), typ=(t>>3)&1;
+  px(g,x-7,y-2,14,4,'#0007');
+  const top=y-16;
+  // legs (uniform trousers darker)
+  const lg='#1a2430';
+  if(a.pose==='walk'){
+    const s=walk%2; px(g,x-4,y-8,3,8+s,lg); px(g,x+1,y-8,3,8+(1-s),lg);
+  } else { px(g,x-4,y-8,3,8,lg); px(g,x+1,y-8,3,8,lg); }
+  // tunic
+  px(g,x-6,top+6,12,10,pal.shirt);
+  px(g,x-6,top+6,12,2,pal.trim); // collar / rank
+  // head
+  px(g,x-5,top-4,10,10,pal.skin);
+  px(g,x-5,top-6,10,5,pal.hair);
+  if(a.dir!=='up'){ px(g,x-6,top-2,2,5,pal.hair); px(g,x+4,top-2,2,5,pal.hair); }
+  if(a.dir==='up'){ px(g,x-5,top-6,10,8,pal.hair); }
+  else if(a.dir==='left') px(g,x-3,top+1,2,2,'#000');
+  else if(a.dir==='right') px(g,x+1,top+1,2,2,'#000');
+  else { px(g,x-3,top+1,2,2,'#000'); px(g,x+1,top+1,2,2,'#000'); }
+  // arms
+  if(a.pose==='type'||a.pose==='idle'){
+    px(g,x-8,top+8+typ,4,7,pal.shirt); px(g,x+4,top+8+(1-typ),4,7,pal.shirt);
+    px(g,x-8,top+14+typ,4,3,pal.skin); px(g,x+4,top+14+(1-typ),4,3,pal.skin);
+  } else if(a.pose==='talk'){
+    px(g,x-8,top+8,4,7,pal.shirt); px(g,x+5,top+4,4,8,pal.shirt);
+    px(g,x+5,top+2,4,3,pal.skin);
+  } else {
+    px(g,x-8,top+8+(walk%2),4,7,pal.shirt); px(g,x+4,top+8+(1-walk%2),4,7,pal.shirt);
+  }
+  // station prop
+  if(a.pose!=='walk'){
+    if(a.name==='Scout'){ px(g,x+7,top+2,6,6,'#b3e5fc'); px(g,x+9,top+4,2,2,'#0288d1'); }
+    if(a.name==='Filter'){ px(g,x+7,top+6,6,6,'#ff8a80'); }
+    if(a.name==='Analyst'){ // holo
+      g.strokeStyle='#ce93d8'; g.beginPath(); g.arc(x+10,top+4,5,0,7); g.stroke();
+    }
+    if(a.name==='Risk'){ px(g,x+8,top+5,5,7,'#ffb000'); }
+  }
+  if(a.carry==='coin'){ px(g,x+8,top-2,7,7,'#ffd54f'); }
+  if(a.carry==='paper'){ px(g,x+8,top-4,7,9,'#e0f7fa'); }
+  if(a.carry==='ticket'){ px(g,x+8,top-2,8,6,'#fff'); px(g,x+9,top,6,1,'#39ff14'); }
+}
+
+function drawBlips(g){
+  for(const b of blips){
+    b.y += b.vy; b.x += b.vx;
+    const col = b.hostile ? '#ff3b5c' : '#4fc3f7';
+    px(g, b.x-2, b.y-2, 4, 4, col);
+    if(t%8<4) px(g,b.x-1,b.y-1,2,2,'#fff');
+    if(b.label){
+      g.fillStyle=col; g.font='8px monospace'; g.fillText(b.label, b.x+5, b.y+3);
+    }
+  }
+  blips = blips.filter(b => b.y < 122 && b.life-- > 0);
+  for(const p of booms){
+    p.r += 1.4; p.a -= 0.05;
+    g.strokeStyle=`rgba(255,59,92,${Math.max(0,p.a)})`;
+    g.beginPath(); g.arc(p.x,p.y,p.r,0,7); g.stroke();
+    if(p.text && p.a>0.4){
+      g.fillStyle=`rgba(255,200,200,${p.a})`; g.font='bold 8px monospace';
+      g.fillText(p.text, p.x-20, p.y-p.r-2);
+    }
+  }
+  booms = booms.filter(p=>p.a>0);
+  for(const tp of torps){
+    tp.x += tp.vx; tp.y += tp.vy; tp.life--;
+    px(g,tp.x-3,tp.y-1,6,2,'#39ff14');
+    px(g,tp.x-5,tp.y-1,2,2,'#fff');
+    if(tp.label){ g.fillStyle='#39ff14'; g.font='8px monospace'; g.fillText(tp.label, tp.x+6, tp.y); }
+  }
+  torps = torps.filter(tp=>tp.life>0 && tp.y>0);
+  for(const f of floaters){
+    f.y -= 0.4; f.a -= 0.01;
+    g.fillStyle=`rgba(180,255,180,${Math.max(0,f.a)})`; g.font='bold 9px monospace';
+    g.fillText(f.text, f.x, f.y);
+  }
+  floaters = floaters.filter(f=>f.a>0);
+}
+
+function spawnBlip(label, hostile){
+  blips.push({x:80+Math.random()*480, y:12+Math.random()*10, vx:(Math.random()-0.5)*0.3, vy:0.35+Math.random()*0.35, label:label||'', hostile:!!hostile, life:240});
+}
+function boomAt(x,y,text){ booms.push({x,y,r:2,a:1,text:text||''}); shieldFlash=18; }
+function fireTorpedo(label){
+  const e=agents.Executor;
+  torps.push({x:e.x, y:130, vx:0, vy:-2.2, life:80, label:label||''});
+}
+
+/* ---------- movement / events (same chain as the office) ---------- */
+function faceTowards(a,x,y){
+  const dx=x-a.x, dy=y-a.y;
+  if(Math.abs(dx)>Math.abs(dy)) a.dir=dx<0?'left':'right';
+  else a.dir=dy<0?'up':'down';
+}
+function walkPath(ax,ay,bx,by){
+  // simple 2-segment path around the captain's chair
+  const path=[];
+  if(Math.abs(ax-bx)>8 && Math.abs(ay-by)>8){
+    path.push({x:(ax+bx)/2, y:Math.min(ay,by)-8});
+  }
+  path.push({x:bx,y:by});
+  return path;
+}
+
+function scriptFor(e){
+  const sym=e.symbol?e.symbol+' ':'';
+  const why=short(e.reason||'',80);
+  switch(e.kind){
+    case 'scout_found':
+      return [
+        {t:'fx', fn:()=>spawnBlip('CONTACT', false)},
+        {t:'carry',who:'Scout',item:'coin'},
+        {t:'walk',who:'Scout',to:'Filter'},
+        {t:'face',a:'Scout',b:'Filter'},
+        {t:'say',who:'Scout',text:short(why||'new contacts on sensors',70),emote:'!',ms:1500},
+        {t:'say',who:'Filter',text:'raising shields',emote:'?',ms:800},
+        {t:'carry',who:'Scout',item:null},
+        {t:'walk',who:'Scout',to:'Scout'}
+      ];
+    case 'filter_killed':
+    case 'filter_killed_batch':
+      return [
+        {t:'fx', fn:()=>{
+          const label=e.kind==='filter_killed_batch'?('x'+e.count): (e.symbol||'THREAT');
+          spawnBlip(label,true);
+          const b=blips[blips.length-1];
+          if(b){ b.y=90; boomAt(b.x,108, (e.kind==='filter_killed_batch'?'DEFLECTED x'+e.count: short((e.symbol?e.symbol+' · ':'')+(e.reason||'THREAT'),28)).toUpperCase()); }
+        }},
+        {t:'pose',who:'Filter',pose:'talk'},
+        {t:'say',who:'Filter',text:e.kind==='filter_killed_batch'
+          ?('deflected '+e.count+' threats'+(e.sample?': '+e.sample:''))
+          :('SHIELD HIT  '+sym+'—  '+why),emote:'X',ms:1800},
+        {t:'walk',who:'Filter',to:'Filter'}
+      ];
+    case 'filter_passed':
+      return [
+        {t:'fx', fn:()=>spawnBlip(e.symbol||'SIG', false)},
+        {t:'carry',who:'Filter',item:'paper'},
+        {t:'walk',who:'Filter',to:'Analyst'},
+        {t:'face',a:'Filter',b:'Analyst'},
+        {t:'say',who:'Filter',text:'cleared '+sym+why,emote:'$',ms:1500},
+        {t:'say',who:'Analyst',text:'scanning',emote:'?',ms:800},
+        {t:'carry',who:'Filter',item:null},{t:'carry',who:'Analyst',item:'paper'},
+        {t:'walk',who:'Filter',to:'Filter'},
+        {t:'walk',who:'Analyst',to:'Analyst'},
+        {t:'carry',who:'Analyst',item:null}
+      ];
+    case 'analyst_scored':
+      return [
+        {t:'carry',who:'Analyst',item:'ticket'},
+        {t:'walk',who:'Analyst',to:'Executor'},
+        {t:'face',a:'Analyst',b:'Executor'},
+        {t:'say',who:'Analyst',text:sym+why,emote:'$',ms:1700},
+        {t:'say',who:'Executor',text:'target locked',emote:'!',ms:800},
+        {t:'carry',who:'Analyst',item:null},
+        {t:'walk',who:'Analyst',to:'Analyst'}
+      ];
+    case 'analyst_rejected':
+      return [
+        {t:'pose',who:'Analyst',pose:'talk'},
+        {t:'say',who:'Analyst',text:'pass on '+sym+why,emote:'X',ms:1500}
+      ];
+    case 'executor_buy':
+      return [
+        {t:'fx', fn:()=>fireTorpedo(short(sym||'FIRE',10))},
+        {t:'carry',who:'Executor',item:'ticket'},
+        {t:'walk',who:'Executor',to:'Risk'},
+        {t:'face',a:'Executor',b:'Risk'},
+        {t:'say',who:'Executor',text:'torpedo away  '+sym+why,emote:'$',ms:1700},
+        {t:'say',who:'Risk',text:'tracking the shot',emote:'!',ms:800},
+        {t:'carry',who:'Executor',item:null},
+        {t:'walk',who:'Executor',to:'Executor'}
+      ];
+    case 'risk_stop':
+    case 'risk_killswitch':
+      return [
+        {t:'fx', fn:()=>{ alertFlash=90; shieldFlash=30; }},
+        {t:'walk',who:'Risk',to:'Executor'},
+        {t:'face',a:'Risk',b:'Executor'},
+        {t:'say',who:'Risk',text:(e.kind==='risk_killswitch'?'RED ALERT — KILL SWITCH  ':'SHIELD BREACH — STOP  ')+sym+why,emote:'X',ms:2000},
+        {t:'say',who:'Executor',text:'copy, standing down',ms:800},
+        {t:'walk',who:'Risk',to:'Risk'}
+      ];
+    case 'risk_trail_exit':
+    case 'executor_sell':
+      return [
+        {t:'fx', fn:()=>floaters.push({x:400,y:140,a:1,text:'CARGO SECURED'})},
+        {t:'walk',who:'Risk',to:'Logger'},
+        {t:'face',a:'Risk',b:'Logger'},
+        {t:'say',who:'Risk',text:'cargo secured  '+sym+why,emote:'$',ms:1800},
+        {t:'walk',who:'Risk',to:'Risk'}
+      ];
+    case 'logger_write':
+      return [
+        {t:'pose',who:'Logger',pose:'type'},
+        {t:'say',who:'Logger',text:short(why||'logging',70),ms:1200}
+      ];
+    default: return [];
+  }
+}
+
+let step=null, script=[], scriptI=0, stepT=0;
+
+function destOf(label, who){
+  if(STATIONS[label]) return STATIONS[label];
+  return STATIONS[who];
+}
+function startStep(s){
+  step=s; stepT=0;
+  if(s.t==='fx'){ s.fn&&s.fn(); step=null; return; }
+  if(s.t==='carry'){ agents[s.who].carry=s.item; step=null; return; }
+  if(s.t==='pose'){ agents[s.who].pose=s.pose; step=null; return; }
+  if(s.t==='say'){
+    agents[s.who].say=s.text; agents[s.who].emote=s.emote||null; agents[s.who].pose='talk';
+    addLog(agents[s.who].name+': '+s.text);
+    s.dur=s.ms||1600; return;
+  }
+  if(s.t==='face'){
+    const A=agents[s.a], B=agents[s.b];
+    faceTowards(A,B.x,B.y); faceTowards(B,A.x,A.y);
+    A.pose=B.pose='talk'; step=null; return;
+  }
+  if(s.t==='walk'){
+    const a=agents[s.who], d=destOf(s.to,s.who);
+    a.path=walkPath(a.x,a.y,d.x,d.y); a.pathI=0; a.pose=a.path.length?'walk':'idle';
+    if(!a.path.length){ a.x=d.x;a.y=d.y; a.pose='idle'; step=null; }
+  }
+}
+function tickStep(dt){
+  if(!step){
+    if(scriptI>=script.length){ script=[]; return true; }
+    startStep(script[scriptI++]); return false;
+  }
+  stepT+=dt;
+  if(step.t==='say'){
+    if(stepT>=step.dur){
+      agents[step.who].say=null; agents[step.who].emote=null;
+      if(agents[step.who].pose==='talk') agents[step.who].pose='idle';
+      step=null;
+    }
+    return false;
+  }
+  if(step.t==='walk'){
+    const a=agents[step.who], speed=90;
+    while(a.path && a.pathI<a.path.length){
+      const n=a.path[a.pathI], dx=n.x-a.x, dy=n.y-a.y, dist=Math.hypot(dx,dy);
+      if(dist<1){ a.x=n.x;a.y=n.y; a.pathI++; continue; }
+      const m=Math.min(dist, speed*dt/1000);
+      a.x+=dx/dist*m; a.y+=dy/dist*m; faceTowards(a,n.x,n.y); a.pose='walk';
+      return false;
+    }
+    a.pose='idle'; a.path=null; step=null;
+  }
+  return false;
+}
+
+function interesting(e){ return e && INTEREST.has(e.kind) && !SKIP.has(e.kind); }
+function enqueueFrom(events, initial){
+  const ev=(events||[]).slice().sort((a,b)=>a.id-b.id);
+  const fresh=ev.filter(e=>e.id>lastId && interesting(e));
+  if(!fresh.length) return;
+  lastId=Math.max(lastId, ...fresh.map(e=>e.id));
+  const out=[]; let kills=[], found=[];
+  const flushK=()=>{
+    if(!kills.length) return;
+    if(kills.length>=4){
+      const top={}; for(const k of kills){ const r=(k.reason||'kill').split(' ').slice(0,4).join(' '); top[r]=(top[r]||0)+1; }
+      const sample=Object.entries(top).sort((a,b)=>b[1]-a[1])[0][0];
+      out.push({kind:'filter_killed_batch',id:kills[kills.length-1].id,count:kills.length,sample,reason:sample,symbol:kills[0].symbol});
+    } else out.push(...kills);
+    kills=[];
+  };
+  const flushF=()=>{ if(found.length) out.push(found[found.length-1]); found=[]; };
+  for(const e of fresh){
+    if(e.kind==='filter_killed'){ flushF(); kills.push(e); continue; }
+    if(e.kind==='scout_found'){ flushK(); found.push(e); continue; }
+    flushK(); flushF(); out.push(e);
+  }
+  flushK(); flushF();
+  if(initial && out.length>5) out.splice(0,out.length-5);
+  queue.push(...out);
+}
+function kick(){
+  if(busy||!queue.length) return;
+  const e=queue.shift();
+  script=scriptFor(e); scriptI=0; step=null; busy=!!script.length;
+  if(!busy) kick();
+}
+
+function hudOverlays(){
+  const stg=document.getElementById('stage');
+  const sx=stg.clientWidth/640, sy=stg.clientHeight/360;
+  let html='';
+  for(const a of Object.values(agents)){
+    const st=STATIONS[a.name];
+    html+=`<div class="tag" style="left:${a.x*sx}px;top:${(a.y+4)*sy}px">${st.label}</div>`;
+    if(a.say) html+=`<div class="bub" style="left:${a.x*sx}px;top:${(a.y-22)*sy}px">${esc(a.say)}</div>`;
+    if(a.emote) html+=`<div class="emote" style="left:${(a.x+10)*sx}px;top:${(a.y-28)*sy}px">${a.emote}</div>`;
+  }
+  document.getElementById('hud').innerHTML=html;
+  const al=alertLevel();
+  const el=document.getElementById('alert');
+  el.style.display='block';
+  el.className=al==='green'?'':al;
+  el.textContent = al==='red'?'RED ALERT':al==='yellow'?'YELLOW ALERT':'ALL SYSTEMS NOMINAL';
+}
+
+function frame(now){
+  const dt=Math.min(50, now-last); last=now; t++;
+  if(shieldFlash>0) shieldFlash--;
+  if(alertFlash>0) alertFlash--;
+  const g=document.getElementById('c').getContext('2d');
+  g.imageSmoothingEnabled=false;
+  const al=alertLevel();
+  drawStarfield(g);
+  drawHUD(g);
+  drawBlips(g);
+  drawDeck(g);
+  // idle poses
+  for(const a of Object.values(agents)){
+    if(a.pose==='idle'||a.pose==='type') a.pose=(a.name==='Logger'||a.name==='Analyst'||a.name==='Executor')?'type':'idle';
+  }
+  if(busy){ if(tickStep(dt)){ busy=false; kick(); } } else kick();
+  Object.values(agents).sort((p,q)=>p.y-q.y).forEach(a=>drawChar(g,a));
+  // alert wash
+  if(al==='red' && (t%20)<10){ g.fillStyle='rgba(255,20,40,0.10)'; g.fillRect(0,0,640,360); }
+  else if(al==='yellow' && (t%40)<6){ g.fillStyle='rgba(255,176,0,0.07)'; g.fillRect(0,0,640,360); }
+  hudOverlays();
+  requestAnimationFrame(frame);
+}
+
+function applyStatus(n, initial){
+  S=n;
+  enqueueFrom(n.events||[], initial);
+  if(!busy) kick();
+  document.getElementById('foot').textContent=
+    'As of '+(S.as_of||'')+' · '+(location.protocol.startsWith('http')?'live, polling every '+(POLL/1000)+'s':'static snapshot')+' · paper trading, read-only · USS TRADING DESK';
+}
+applyStatus(S, true);
+requestAnimationFrame(frame);
+if(location.protocol.startsWith('http')){
+  const m=new URLSearchParams(location.search).get('m')||S.market||'meme';
+  setInterval(()=>fetch('/status.json?m='+encodeURIComponent(m)+'&t='+Date.now())
+    .then(r=>r.ok?r.json():null).then(n=>{ if(n) applyStatus(n,false); }).catch(()=>{}), +POLL||3000);
+}
+</script>
+</body>
+</html>

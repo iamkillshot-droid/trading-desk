@@ -699,6 +699,8 @@ def status(cfg, st=None, n_log=20):
         "trades_opened": st.get("trades_opened", 0),
         "kill_rate_pct": round(100 * st.get("killed", 0) / max(1, st.get("killed", 0) + st.get("passed_filter", 0)), 1),
         "killswitch": bool(st.get("killswitch")),
+        "daily_pnl_pct": round((eq / (st.get("day_start_equity") or start) - 1) * 100, 2) if (st.get("day_start_equity") or start) else 0.0,
+        "daily_loss_limit_pct": (cfg.get("risk") or {}).get("daily_loss_limit_pct", 15),
         "open_positions": [{"symbol": o["symbol"], "mint": o["mint"], "side": o.get("side") or "long",
                             "cost_usd": round(o["cost_usd"], 2), "notional_usd": round(o.get("notional") or o["cost_usd"], 2),
                             "entry_px": o["entry_px"], "last_px": o["last_px"], "stop_px": o.get("stop_px"),
@@ -740,13 +742,13 @@ def make_desk(cfg, mode):
 def serve(cfg, port, host="127.0.0.1"):
     """Continuous PAPER loops for every enabled market + a strictly read-only web app on 127.0.0.1:<port>.
 
-    Routes (GET/HEAD only): / and /overview, /dashboard?m=, /office?m=, /status.json?m=, /healthz (+ .frag partials).
+    Routes (GET/HEAD only): / and /overview, /dashboard?m=, /office?m=, /bridge?m=, /status.json?m=, /healthz (+ .frag partials).
     Pages only render the public status snapshots; no controls, config, env, keys or wallet code are reachable.
     """
     import threading
     from urllib.parse import urlparse, parse_qs
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-    from views import dashboard_html, office_html, overview_html
+    from views import dashboard_html, office_html, bridge_html, overview_html
     modes = enabled_modes(cfg)
     files = {m: os.path.join(HERE, mode_cfg(cfg, m)["status_file"]) for m in modes}
 
@@ -798,6 +800,8 @@ def serve(cfg, port, host="127.0.0.1"):
                 return self._send(200, dashboard_html(s, cfg, live=True, fragment=path.endswith(".frag")), "text/html; charset=utf-8")
             if path == "/office":
                 return self._send(200, office_html(s, cfg, live=True), "text/html; charset=utf-8")
+            if path == "/bridge":
+                return self._send(200, bridge_html(s, cfg, live=True), "text/html; charset=utf-8")
             return self._send(404, "not found", "text/plain")
         do_HEAD = do_GET
         def _deny(self): self._send(405, "read-only", "text/plain")
@@ -811,7 +815,7 @@ def serve(cfg, port, host="127.0.0.1"):
 
 def main():
     ap = argparse.ArgumentParser(description="Memecoin Desk (paper by default)")
-    ap.add_argument("cmd", choices=["run", "serve", "status", "dashboard", "office", "reset"])
+    ap.add_argument("cmd", choices=["run", "serve", "status", "dashboard", "office", "bridge", "reset"])
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--host", default="127.0.0.1", help="bind address for serve (default localhost)")
     ap.add_argument("--mode", choices=["meme", "futures", "forex"], default="meme", help="market desk")
@@ -844,6 +848,12 @@ def main():
         write_status(mc, st)
         out = os.path.join(HERE, "office.html" if a.mode == "meme" else f"office_{a.mode}.html")
         open(out, "w").write(office_html(status(mc, st, 40), cfg)); print(out)
+    elif a.cmd == "bridge":
+        from views import bridge_html
+        st = State(mc) if a.mode == "meme" else __import__("markets").BarState(mc)
+        write_status(mc, st)
+        out = os.path.join(HERE, "bridge.html" if a.mode == "meme" else f"bridge_{a.mode}.html")
+        open(out, "w").write(bridge_html(status(mc, st, 40), cfg)); print(out)
     elif a.cmd == "reset":
         for fn in (p(mc, "db_path"), p(mc, "log_path")):
             if os.path.exists(fn): os.rename(fn, fn + f".bak{int(now())}")
