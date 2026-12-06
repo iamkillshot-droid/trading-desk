@@ -78,21 +78,45 @@ class Http:
         self.stats = Counter()
         self.last_error = {}
 
+    def cooling(self, name):
+        return getattr(self, "_cool", {}).get(name, 0) > time.time()
+
+    def _backoff(self, name, r=None, default=75):
+        wait = default
+        if r is not None:
+            ra = r.headers.get("Retry-After")
+            if ra:
+                try:
+                    wait = max(1.0, float(ra))
+                except ValueError:
+                    wait = default
+        import random
+        wait = wait + random.uniform(2, 12)  # jitter so we don't stampede
+        cd = getattr(self, "_cool", None)
+        if cd is None: cd = self._cool = {}
+        cd[name] = time.time() + wait
+        return wait
+
     def get(self, name, url, params=None, timeout=12, retries=1):
         cd = getattr(self, "_cool", None)
         if cd is None: cd = self._cool = {}
         if cd.get(name, 0) > time.time():   # rate-limited recently: back off instead of hammering shared-IP hosts
             self.stats[name + ":skipped_cooldown"] += 1
+            self.last_status = "cooldown"
             return None
         for attempt in range(retries + 1):
             try:
                 r = requests.get(url, params=params, headers=UA, timeout=timeout)
+                self.last_status = r.status_code
                 if r.status_code == 429:
-                    cd[name] = time.time() + 75
-                    self.stats[name + ":fail"] += 1; self.last_error[name] = "HTTP 429 (backing off 75s)"
+                    wait = self._backoff(name, r)
+                    self.stats[name + ":fail"] += 1
+                    self.last_error[name] = f"HTTP 429 (backing off {wait:.0f}s, Retry-After honored)"
                     return None
                 if r.status_code != 200:
                     self.stats[name + ":fail"] += 1; self.last_error[name] = f"HTTP {r.status_code}"
+                    if r.status_code in (500, 502, 503, 504):
+                        self._backoff(name, r, default=30)
                     return None
                 self.stats[name + ":ok"] += 1
                 return r.json()
@@ -100,6 +124,7 @@ class Http:
                 if attempt < retries:
                     time.sleep(1.0); continue
                 self.stats[name + ":fail"] += 1; self.last_error[name] = type(e).__name__
+                self.last_status = type(e).__name__
                 return None
 
     def rpc(self, method, params):
@@ -194,21 +219,28 @@ class Scout:
     def find(self):
         found = {}  # mint -> source
         c = self.c
-        for page in range(1, int(c.get("geckoterminal_new_pools_pages", 1)) + 1):
-            j = self.h.get("geckoterminal", "https://api.geckoterminal.com/api/v2/networks/solana/new_pools",
-                           {"page": page})
-            for pool in (j or {}).get("data", []):
-                rel = pool.get("relationships", {})
-                dex = rel.get("dex", {}).get("data", {}).get("id")
-                mint = rel.get("base_token", {}).get("data", {}).get("id", "").split("_", 1)[-1]
-                if mint and mint not in STABLES and self.ok_dex(dex):
-                    found.setdefault(mint, f"gecko_new:{dex}")
-        trend = []
-        for dur in (c.get("geckoterminal_trending_durations") or (["1h"] if c.get("geckoterminal_trending") else [])):
-            j = self.h.get("geckoterminal", "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools",
-                           {"duration": dur})
-            trend += (j or {}).get("data", [])
-        if trend:
+        # Rotate sources each cycle so we don't hit both GeckoTerminal and DexScreener in the same loop
+        # (those two share a rate-limit problem on Render). Alternate on cycle count.
+        n = int(self.st.get("scout_cycles", 0) or 0)
+        self.st.set("scout_cycles", n + 1)
+        use_gecko = (n % 2 == 0)
+        used = []
+        if use_gecko and c.get("geckoterminal_new_pools_pages"):
+            used.append("geckoterminal")
+            for page in range(1, int(c.get("geckoterminal_new_pools_pages", 1)) + 1):
+                j = self.h.get("geckoterminal", "https://api.geckoterminal.com/api/v2/networks/solana/new_pools",
+                               {"page": page})
+                for pool in (j or {}).get("data", []):
+                    rel = pool.get("relationships", {})
+                    dex = rel.get("dex", {}).get("data", {}).get("id")
+                    mint = rel.get("base_token", {}).get("data", {}).get("id", "").split("_", 1)[-1]
+                    if mint and mint not in STABLES and self.ok_dex(dex):
+                        found.setdefault(mint, f"gecko_new:{dex}")
+            trend = []
+            for dur in (c.get("geckoterminal_trending_durations") or (["1h"] if c.get("geckoterminal_trending") else [])):
+                j = self.h.get("geckoterminal", "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools",
+                               {"duration": dur})
+                trend += (j or {}).get("data", [])
             for pool in trend:
                 rel = pool.get("relationships", {})
                 dex = rel.get("dex", {}).get("data", {}).get("id")
@@ -220,13 +252,15 @@ class Scout:
                     age_h = 1e9
                 if mint and mint not in STABLES and self.ok_dex(dex) and age_h <= c["max_pair_age_hours"]:
                     found.setdefault(mint, f"gecko_trending:{dex}")
-        for name, url in (("dexscreener_profiles", "https://api.dexscreener.com/token-profiles/latest/v1"),
-                          ("dexscreener_boosts", "https://api.dexscreener.com/token-boosts/latest/v1"),
-                          ("dexscreener_boosts", "https://api.dexscreener.com/token-boosts/top/v1")):
-            if c.get(name):
-                for t in self.h.get("dexscreener", url) or []:
-                    if t.get("chainId") == "solana" and t.get("tokenAddress") not in STABLES:
-                        found.setdefault(t["tokenAddress"], name)
+        else:
+            used.append("dexscreener")
+            for name, url in (("dexscreener_profiles", "https://api.dexscreener.com/token-profiles/latest/v1"),
+                              ("dexscreener_boosts", "https://api.dexscreener.com/token-boosts/latest/v1"),
+                              ("dexscreener_boosts", "https://api.dexscreener.com/token-boosts/top/v1")):
+                if c.get(name if not name.endswith("boosts") else "dexscreener_boosts"):
+                    for t in self.h.get("dexscreener", url) or []:
+                        if t.get("chainId") == "solana" and t.get("tokenAddress") not in STABLES:
+                            found.setdefault(t["tokenAddress"], name)
         if c.get("pumpfun_api") and not self.st.get("pumpfun_disabled_until", 0) > now():
             j = self.h.get("pumpfun", "https://frontend-api-v3.pump.fun/coins",
                            {"offset": 0, "limit": 50, "sort": "last_trade_timestamp", "order": "DESC",
@@ -236,22 +270,32 @@ class Scout:
                     if t.get("mint"): found.setdefault(t["mint"], "pumpfun")
             else:  # blocked from this network; back off for an hour
                 self.st.set("pumpfun_disabled_until", now() + 3600)
+        self.last_sources = used
         return found
 
 
 def dex_pairs(http, mints):
-    """DexScreener batch lookup (30 per call). Returns best (highest-liquidity) solana pair per mint."""
-    best = {}
+    """DexScreener batch lookup (30 comma-separated addresses per call). Returns (best, lookup_ok).
+
+    lookup_ok is False if every batch call failed or was rate-limited (so a missing pair is
+    'deferred', not 'no pair'). True if at least one batch returned 200, even if a particular
+    mint is absent from the response (that mint genuinely has no DexScreener pair).
+    """
+    best, any_ok, any_attempt = {}, False, False
     mints = list(mints)
     for i in range(0, len(mints), 30):
         chunk = mints[i:i + 30]
+        any_attempt = True
         j = http.get("dexscreener", "https://api.dexscreener.com/tokens/v1/solana/" + ",".join(chunk))
+        if j is None:
+            continue
+        any_ok = True
         for pr in j or []:
             m = pr.get("baseToken", {}).get("address")
             if m not in chunk: continue
             if f(pr.get("liquidity", {}).get("usd")) >= f((best.get(m) or {}).get("liquidity", {}).get("usd"), -1):
                 best[m] = pr
-    return best
+    return best, (any_ok if any_attempt else False)
 
 
 # ----------------------------------------------------------------- 2. FILTER
@@ -259,9 +303,15 @@ class Filter:
     def __init__(self, cfg, http):
         self.c, self.h = cfg["filter"], http
 
-    def market_checks(self, pair):
-        """Cheap checks from DexScreener first (no extra API calls)."""
+    def market_checks(self, pair, lookup_ok=True):
+        """Cheap checks from DexScreener first (no extra API calls).
+
+        If the DexScreener batch lookup failed / was rate-limited, return the special
+        'deferred' code so the caller can recheck later without counting a filter kill.
+        """
         if not pair:
+            if not lookup_ok:
+                return "deferred", "deferred (rate-limited): DexScreener/GeckoTerminal unavailable this cycle"
             return "no_pair", "no tradable Solana pair on DexScreener yet"
         liq = f(pair.get("liquidity", {}).get("usd"))
         if not pair.get("liquidity") and (pair.get("dexId") or "").startswith("pump"):
@@ -499,7 +549,8 @@ class Desk:
         # Risk first: recheck open positions (also covers positions carried over from previous runs)
         opens = st.open_positions()
         if opens:
-            self.risk.manage(dex_pairs(self.http, [o["mint"] for o in opens]))
+            prices, _ok = dex_pairs(self.http, [o["mint"] for o in opens])
+            self.risk.manage(prices)
         # Scout
         found = self.scout.find()
         fresh = []
@@ -508,22 +559,34 @@ class Desk:
             if row and (row["permanent"] or row["verdict"] in ("traded",) or
                         now() - row["last_checked"] < fc["recheck_soft_kills_after_min"] * 60):
                 continue
+            # Deferred (rate-limited) tokens can be retried as soon as the source is off cooldown
+            if row and row["verdict"] == "deferred":
+                fresh.append((mint, src, False)); continue
             fresh.append((mint, src, row is None))
         fresh = fresh[: self.cfg["scout"]["max_candidates_per_cycle"]]
         new_count = sum(1 for x in fresh if x[2])
-        st.incr("pairs_scanned", new_count)
-        st.log("Scout", "scan", f"{len(found)} pairs seen from {len(set(s.split(':')[0] for s in found.values()))} sources; "
+        st.log("Scout", "scan", f"{len(found)} pairs seen from {len(set(s.split(':')[0] for s in found.values()) or ['none'])} sources; "
                f"{new_count} new, {len(fresh) - new_count} rechecks", sources=Counter(s.split(":")[0] for s in found.values()))
         if not fresh:
             return
-        pairs = dex_pairs(self.http, [m for m, _, _ in fresh])
+        pairs, lookup_ok = dex_pairs(self.http, [m for m, _, _ in fresh])
+        deferred = 0
         for mint, src, is_new in fresh:
             pair = pairs.get(mint)
             sym = ("$" + pair["baseToken"]["symbol"]) if pair else mint[:6]
-            code, reason = self.filter.market_checks(pair)
+            code, reason = self.filter.market_checks(pair, lookup_ok=lookup_ok)
             info = {}
             if not code:
                 code, reason, info = self.filter.safety_checks(mint)
+            if code == "deferred":
+                # Do not count as a filter kill. Recheck as soon as the source cools down.
+                self._save(mint, sym, src, "deferred", "deferred", reason, None, 0)
+                st.incr("deferred")
+                deferred += 1
+                st.log("Filter", "defer", reason, mint, sym, code=code, source=src)
+                continue
+            if is_new:
+                st.incr("pairs_scanned")
             if code:
                 perm = 1 if code in SAFETY_KILLS else 0
                 self._save(mint, sym, src, "killed", code, reason, None, perm)
@@ -596,6 +659,7 @@ def status(cfg, st=None, n_log=20):
         "multiplier": round(eq / start, 3), "cash_usd": round(st.get("cash"), 2), "realized_pnl_usd": round(realized, 2),
         "wins": st.get("wins", 0), "losses": st.get("losses", 0),
         "pairs_scanned": st.get("pairs_scanned", 0), "killed": st.get("killed", 0),
+        "deferred": st.get("deferred", 0),
         "passed_filter": st.get("passed_filter", 0), "scored": st.get("scored", 0),
         "trades_opened": st.get("trades_opened", 0),
         "kill_rate_pct": round(100 * st.get("killed", 0) / max(1, st.get("killed", 0) + st.get("passed_filter", 0)), 1),

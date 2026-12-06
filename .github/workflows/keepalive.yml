@@ -1,0 +1,44 @@
+name: keepalive
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake the Render service
+        shell: bash
+        run: |
+          set -u
+          URL="https://trading-desk-igzh.onrender.com/healthz"
+          try() {
+            curl -sS -m 45 -o /tmp/hz -w "%{http_code} %{time_total}" "$URL" || echo "000 0"
+          }
+          out="$(try)"
+          code="${out%% *}"; secs="${out##* }"
+          echo "first hit: HTTP $code in ${secs}s"
+          cat /tmp/hz 2>/dev/null || true
+          # Cold start on free Render can take 30-60s; if first is slow or not 200, wait and retry.
+          if [ "$code" != "200" ] || awk "BEGIN{exit !($secs > 8)}"; then
+            echo "waiting 30s then retrying (covers cold start)"
+            sleep 30
+            out="$(try)"
+            code="${out%% *}"; secs="${out##* }"
+            echo "second hit: HTTP $code in ${secs}s"
+            cat /tmp/hz 2>/dev/null || true
+          fi
+          # A few more retries if still waking up
+          i=0
+          while [ "$code" != "200" ] && [ $i -lt 4 ]; do
+            i=$((i+1))
+            echo "retry $i after 20s"
+            sleep 20
+            out="$(try)"
+            code="${out%% *}"; secs="${out##* }"
+            echo "retry $i: HTTP $code in ${secs}s"
+            cat /tmp/hz 2>/dev/null || true
+          done
+          [ "$code" = "200" ] || { echo "keepalive failed: last HTTP $code"; exit 1; }
+          echo "ok"
