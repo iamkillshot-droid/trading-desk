@@ -79,11 +79,18 @@ class Http:
         self.last_error = {}
 
     def get(self, name, url, params=None, timeout=12, retries=1):
+        cd = getattr(self, "_cool", None)
+        if cd is None: cd = self._cool = {}
+        if cd.get(name, 0) > time.time():   # rate-limited recently: back off instead of hammering shared-IP hosts
+            self.stats[name + ":skipped_cooldown"] += 1
+            return None
         for attempt in range(retries + 1):
             try:
                 r = requests.get(url, params=params, headers=UA, timeout=timeout)
-                if r.status_code == 429 and attempt < retries:
-                    time.sleep(2.0 * (attempt + 1)); continue
+                if r.status_code == 429:
+                    cd[name] = time.time() + 75
+                    self.stats[name + ":fail"] += 1; self.last_error[name] = "HTTP 429 (backing off 75s)"
+                    return None
                 if r.status_code != 200:
                     self.stats[name + ":fail"] += 1; self.last_error[name] = f"HTTP {r.status_code}"
                     return None
