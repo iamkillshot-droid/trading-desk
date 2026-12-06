@@ -62,10 +62,14 @@ class HyperliquidAdapter:
 
     def post(self, body, timeout=12):
         t0 = time.time()
+        if getattr(self, "_cool", 0) > t0:   # recently rate-limited (shared-IP hosts): back off
+            self.h.stats["hyperliquid:skipped_cooldown"] += 1; return None
         try:
             r = requests.post(self.url, json=body, headers=UA, timeout=timeout)
             self.h.stats["hyperliquid:ok" if r.status_code == 200 else "hyperliquid:fail"] += 1
-            if r.status_code != 200: self.h.last_error["hyperliquid"] = f"HTTP {r.status_code}"
+            if r.status_code != 200:
+                self.h.last_error["hyperliquid"] = f"HTTP {r.status_code}"
+                if r.status_code == 429: self._cool = time.time() + 45
             self.h.lat.append(time.time() - t0)
             return r.json() if r.status_code == 200 else None
         except Exception as e:
@@ -346,6 +350,8 @@ class BarDesk:
                 st.log("Risk", "hold", "market closed: positions frozen until reopen (weekend gap risk)")
             st.log("Scout", "closed", note); return
         snaps = self.ad.snapshot(insts)
+        if not snaps:
+            st.log("Scout", "scan", f"no data from {self.ad.name} this cycle (rate-limited or down); skipping, will retry"); return
         if st.open_positions(): self.manage(snaps)
         st.incr("pairs_scanned", len(snaps))
         st.log("Scout", "scan", f"watching {len(insts)} instruments; {len(snaps)} snapshots from {self.ad.name}",
