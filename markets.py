@@ -65,6 +65,7 @@ class HyperliquidAdapter:
         try:
             r = requests.post(self.url, json=body, headers=UA, timeout=timeout)
             self.h.stats["hyperliquid:ok" if r.status_code == 200 else "hyperliquid:fail"] += 1
+            if r.status_code != 200: self.h.last_error["hyperliquid"] = f"HTTP {r.status_code}"
             self.h.lat.append(time.time() - t0)
             return r.json() if r.status_code == 200 else None
         except Exception as e:
@@ -82,7 +83,7 @@ class HyperliquidAdapter:
                 ctx[u["name"]] = c
         end = int(time.time() * 1000)
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(2) as pool:
             res = list(pool.map(lambda sym: self.one(sym, ctx.get(sym), end), instruments))
         return {r["symbol"]: r for r in res if r}
 
@@ -94,10 +95,14 @@ class HyperliquidAdapter:
             if book and book.get("levels") and book["levels"][0] and book["levels"][1]:
                 bid, ask = f(book["levels"][0][0]["px"]), f(book["levels"][1][0]["px"])
                 snap.update(bid=bid, ask=ask, spread_bps=(ask - bid) / ((ask + bid) / 2) * 1e4)
+            cache = self.__dict__.setdefault("_c1h", {})
             for tf, ms in (("15m", 9e5), ("1h", 3.6e6)):
+                if tf == "1h" and sym in cache and time.time() - cache[sym][0] < 600:
+                    snap["1h"] = cache[sym][1]; continue   # 1h bars change slowly: refresh every 10 min (saves rate limit)
                 cs = self.post({"type": "candleSnapshot", "req": {"coin": sym, "interval": tf,
                                 "startTime": int(end - ms * 200), "endTime": end}}) or []
                 snap[tf] = [{"t": x["t"] / 1000, "o": f(x["o"]), "h": f(x["h"]), "l": f(x["l"]), "c": f(x["c"])} for x in cs]
+                if tf == "1h" and snap[tf]: cache[sym] = (time.time(), snap[tf])
             if snap.get("15m"):
                 snap["last_bar_age_s"] = time.time() - snap["15m"][-1]["t"]
                 snap["data_ts"] = time.time()  # mid/book are real-time

@@ -4,12 +4,12 @@ starting_equity_usd: 280.0
 db_path: desk.db
 log_path: desk.log         # JSONL mirror of every decision
 dashboard_path: dashboard.html
-loop_interval_sec: 45      # one desk cycle every N seconds inside a `run` session
+loop_interval_sec: 60      # one desk cycle every N seconds inside a `run` session
 
 scout:
-  geckoterminal_new_pools_pages: 2      # GeckoTerminal /networks/solana/new_pools pages per cycle (20 pools/page)
+  geckoterminal_new_pools_pages: 1      # GeckoTerminal /networks/solana/new_pools pages per cycle (20 pools/page)
   geckoterminal_trending: true          # also GeckoTerminal trending_pools, age-capped below
-  geckoterminal_trending_durations: [5m, 1h, 6h]
+  geckoterminal_trending_durations: [1h]
   dexscreener_profiles: true            # DexScreener latest token profiles (solana only)
   dexscreener_boosts: true              # DexScreener latest + top boosts (solana only)
   pumpfun_api: true                     # pump.fun public frontend API (often blocked; skipped silently if so)
@@ -59,7 +59,7 @@ futures:                     # Hyperliquid perps, public info API (no account)
   starting_equity_usd: 280.0
   db_path: futures.db
   log_path: futures.log
-  loop_interval_sec: 90
+  loop_interval_sec: 120
   instruments: [BTC, ETH, SOL, XRP, DOGE, HYPE]
   filter:
     max_data_age_min: 20
@@ -90,7 +90,7 @@ forex:                       # Yahoo Finance keyless chart API (near-real-time, 
   starting_equity_usd: 280.0
   db_path: forex.db
   log_path: forex.log
-  loop_interval_sec: 90
+  loop_interval_sec: 120
   instruments: [EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, XAUUSD]
   yahoo_tickers: {XAUUSD: "GC=F"}   # gold: COMEX futures as proxy (spot XAUUSD=X not served keyless)
   assumed_spread_bps: {EURUSD: 0.8, GBPUSD: 1.2, USDJPY: 1.0, AUDUSD: 1.3, USDCAD: 1.5, USDCHF: 1.5, XAUUSD: 3.0}
