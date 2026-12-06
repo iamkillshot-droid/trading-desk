@@ -27,10 +27,13 @@ KILL_LABEL.update({"stale": "Stale data / market closed", "spread": "Spread too 
                    "chop": "Chop (ADX too low)", "funding": "Funding extreme", "news_window": "News blackout window", "no_data": "No data"})
 
 def nav(page, market):
-    tabs = "".join(f"<a class={'on' if page == p else ''} href='/{p}?m={market}'>{lbl}</a>"
-                   for p, lbl in (("overview", "OVERVIEW"), ("dashboard", "DASHBOARD"), ("office", "PIXEL OFFICE")))
-    mk = "".join(f"<a class='mk {'on' if market == m else ''}' href='/{page}?m={m}'>{lbl}</a>" for m, lbl in MARKETS.items())
-    return f"<div class=nav>{tabs}<span class=sep>|</span>{mk}<span>read-only live view - paper trading</span></div>"
+    tabs = "".join(
+        f"<a class=\"{'on' if page == p else ''}\" href=\"/{p}?m={market}\">{lbl}</a>"
+        for p, lbl in (("overview", "OVERVIEW"), ("dashboard", "DASHBOARD"), ("office", "PIXEL OFFICE")))
+    mk = "".join(
+        f"<a class=\"mk{' on' if market == m else ''}\" href=\"/{page}?m={m}\">{lbl}</a>"
+        for m, lbl in MARKETS.items())
+    return f"<div class=\"nav\">{tabs}<span class=\"sep\">|</span>{mk}<span>read-only live view - paper trading</span></div>"
 
 def kfmt(n):
     n = n or 0
@@ -115,7 +118,7 @@ def office_html(s, cfg, live=False):
     mk = s.get("market", "meme")
     data = json.dumps(s, default=str).replace("</", "<\\/")
     labels = json.dumps(KILL_LABEL)
-    navh = nav("office", mk).replace("class=nav", "class=nav style='width:960px;margin:12px auto 0'") if live else ""
+    navh = nav("office", mk).replace('class="nav"', 'class="nav" style="width:960px;margin:12px auto 0"') if live else ""
     return (OFFICE_TEMPLATE.replace("__DATA__", data).replace("__KILL__", labels).replace("__NAV__", navh)
             .replace("__POLL__", "3000" if live else "10000"))
 
