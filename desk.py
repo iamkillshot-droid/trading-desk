@@ -731,6 +731,9 @@ def write_status(cfg, st):
         pass
 
 
+STATIC_FILES = {"three.module.min.js", "OrbitControls.js"}  # vendored Three.js (MIT), served read-only
+
+
 def make_desk(cfg, mode):
     c = mode_cfg(cfg, mode)
     if mode == "meme":
@@ -742,13 +745,13 @@ def make_desk(cfg, mode):
 def serve(cfg, port, host="127.0.0.1"):
     """Continuous PAPER loops for every enabled market + a strictly read-only web app on 127.0.0.1:<port>.
 
-    Routes (GET/HEAD only): / and /overview, /dashboard?m=, /office?m=, /bridge?m=, /status.json?m=, /healthz (+ .frag partials).
+    Routes (GET/HEAD only): / and /overview, /dashboard?m=, /office?m=, /bridge?m=, /office3d?m=, /static/(vendored three.js), /status.json?m=, /healthz (+ .frag partials).
     Pages only render the public status snapshots; no controls, config, env, keys or wallet code are reachable.
     """
     import threading
     from urllib.parse import urlparse, parse_qs
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-    from views import dashboard_html, office_html, bridge_html, overview_html
+    from views import dashboard_html, office_html, bridge_html, office3d_html, overview_html
     modes = enabled_modes(cfg)
     files = {m: os.path.join(HERE, mode_cfg(cfg, m)["status_file"]) for m in modes}
 
@@ -770,11 +773,11 @@ def serve(cfg, port, host="127.0.0.1"):
 
     class H(BaseHTTPRequestHandler):
         server_version = "Desk"; sys_version = ""
-        def _send(self, code, body, ctype):
+        def _send(self, code, body, ctype, cache="no-store"):
             b = body.encode() if isinstance(body, str) else body
             self.send_response(code)
             self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
-            self.send_header("Cache-Control", "no-store"); self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", cache); self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
             self.end_headers()
@@ -783,6 +786,16 @@ def serve(cfg, port, host="127.0.0.1"):
             u = urlparse(self.path); path = u.path
             m = (parse_qs(u.query).get("m") or ["meme"])[0]
             if m not in files: m = modes[0]
+            if path.startswith("/static/"):
+                name = path[len("/static/"):]
+                if name not in STATIC_FILES:
+                    return self._send(404, "not found", "text/plain")
+                try:
+                    with open(os.path.join(HERE, "static", name), "rb") as fh:
+                        body = fh.read()
+                except OSError:
+                    return self._send(404, "not found", "text/plain")
+                return self._send(200, body, "application/javascript; charset=utf-8", cache="public, max-age=86400")
             if path == "/healthz":
                 ages = {k: round(now() - os.path.getmtime(v), 1) if os.path.exists(v) else None for k, v in files.items()}
                 ok = all(a is not None and a < 300 for a in ages.values())
@@ -802,6 +815,8 @@ def serve(cfg, port, host="127.0.0.1"):
                 return self._send(200, office_html(s, cfg, live=True), "text/html; charset=utf-8")
             if path == "/bridge":
                 return self._send(200, bridge_html(s, cfg, live=True), "text/html; charset=utf-8")
+            if path == "/office3d":
+                return self._send(200, office3d_html(s, cfg, live=True), "text/html; charset=utf-8")
             return self._send(404, "not found", "text/plain")
         do_HEAD = do_GET
         def _deny(self): self._send(405, "read-only", "text/plain")

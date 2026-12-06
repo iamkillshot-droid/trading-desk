@@ -30,7 +30,7 @@ KILL_LABEL.update({"stale": "Stale data / market closed", "spread": "Spread too 
 def nav(page, market):
     tabs = "".join(
         f"<a class=\"{'on' if page == p else ''}\" href=\"/{p}?m={market}\">{lbl}</a>"
-        for p, lbl in (("overview", "OVERVIEW"), ("dashboard", "DASHBOARD"), ("office", "PIXEL OFFICE"), ("bridge", "BRIDGE")))
+        for p, lbl in (("overview", "OVERVIEW"), ("dashboard", "DASHBOARD"), ("office", "PIXEL OFFICE"), ("office3d", "3D OFFICE"), ("bridge", "BRIDGE")))
     mk = "".join(
         f"<a class=\"mk{' on' if market == m else ''}\" href=\"/{page}?m={m}\">{lbl}</a>"
         for m, lbl in MARKETS.items())
@@ -133,6 +133,15 @@ def bridge_html(s, cfg, live=False):
             .replace("__POLL__", "3000" if live else "10000"))
 
 
+def office3d_html(s, cfg, live=False):
+    mk = s.get("market", "meme")
+    data = json.dumps(s, default=str).replace("</", "<\\/")
+    navh = nav("office3d", mk).replace('class="nav"', 'class="nav" style="width:min(1280px,100%);margin:8px auto 0"') if live else ""
+    tmpl = Path(__file__).with_name("office3d_page.html").read_text()
+    return (tmpl.replace("__DATA__", data).replace("__NAV__", navh)
+            .replace("__POLL__", "3000" if live else "10000"))
+
+
 def overview_html(snaps, live=True, fragment=False):
     cards = ""
     for mk, lbl in MARKETS.items():
@@ -147,7 +156,7 @@ def overview_html(snaps, live=True, fragment=False):
 <div class=mult style='color:{col};font-size:20px'>{s['multiplier']:.2f}x ({s['pnl_pct']:+.2f}%)</div>
 <div style='margin:10px 0'>W/L <span class=g>{s['wins']}</span>/<span class=rd>{s['losses']}</span> - {len(s['open_positions'])} open - {kfmt(s['pairs_scanned'])} scanned - {s['kill_rate_pct']}% killed - {s['trades_opened']} traded</div>
 <div class=aa style='font-size:12px;min-height:34px'>{e(la)}</div>
-<div class=nav style='margin:10px 0 0'><a href='/dashboard?m={mk}'>dashboard</a><a href='/office?m={mk}'>office</a><a href='/bridge?m={mk}'>bridge</a></div></div>"""
+<div class=nav style='margin:10px 0 0'><a href='/dashboard?m={mk}'>dashboard</a><a href='/office?m={mk}'>office</a><a href='/bridge?m={mk}'>bridge</a><a href='/office3d?m={mk}'>3d</a></div></div>"""
     body = f"""<div class=wrap>{nav('overview', 'meme')}<h1><b>TRADING DESKS</b> &nbsp;/ 3 markets &nbsp;/ 6 agents each &nbsp;/ PAPER</h1>
 <div class=grid>{cards}</div><div class=foot>Each desk is a separate paper account that started at $280. Live market data, simulated fills. Updates every 3s. Not financial advice.</div></div>"""
     if fragment: return body
