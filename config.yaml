@@ -1,0 +1,119 @@
+# Memecoin Desk configuration. All thresholds live here.
+mode: paper                # paper | live   (live is gated, see README; paper never touches a wallet)
+starting_equity_usd: 280.0
+db_path: desk.db
+log_path: desk.log         # JSONL mirror of every decision
+dashboard_path: dashboard.html
+loop_interval_sec: 45      # one desk cycle every N seconds inside a `run` session
+
+scout:
+  geckoterminal_new_pools_pages: 2      # GeckoTerminal /networks/solana/new_pools pages per cycle (20 pools/page)
+  geckoterminal_trending: true          # also GeckoTerminal trending_pools, age-capped below
+  geckoterminal_trending_durations: [5m, 1h, 6h]
+  dexscreener_profiles: true            # DexScreener latest token profiles (solana only)
+  dexscreener_boosts: true              # DexScreener latest + top boosts (solana only)
+  pumpfun_api: true                     # pump.fun public frontend API (often blocked; skipped silently if so)
+  allowed_dexes: [pump-fun, pumpswap, pumpfun, raydium, raydium-clmm, raydium-cpmm, raydium-launchlab, launchlab]
+  max_pair_age_hours: 72                # "new pairs" only
+  max_candidates_per_cycle: 60
+
+filter:
+  min_liquidity_usd: 40000
+  min_volume_1h_usd: 5000
+  max_top10_holders_pct: 20             # excludes pool/bonding-curve/locker accounts
+  require_mint_authority_revoked: true
+  require_no_freeze_authority: true
+  min_lp_locked_pct: 90                 # LP locked or burned on the main pool
+  dev_max_dead_prior_tokens: 3          # creator launched >= N prior tokens that died (mcap below dead_mcap_usd) -> kill
+  dev_dead_mcap_usd: 5000
+  recheck_soft_kills_after_min: 15      # liquidity/volume kills can be re-evaluated later; safety kills are permanent
+
+analyst:
+  min_score: 0.6
+  weights: {momentum: 0.30, buy_sell: 0.25, liquidity: 0.20, holders: 0.15, age: 0.10}
+
+executor:
+  max_position_pct: 8.0                 # of equity
+  min_position_usd: 5.0
+  slippage_pct: 1.0                     # each way (paper)
+  fee_pct: 0.5                          # each way (paper)  -> 1.5% total cost each way
+  jupiter_quote_url: https://lite-api.jup.ag/swap/v1/quote
+
+risk:
+  hard_stop_pct: 6.0                    # exit if price <= entry * (1 - 6%)
+  trail_pct: 12.0                       # once in profit, exit if price <= peak * (1 - 12%)
+  trail_activation_pct: 3.0             # "in profit" = price >= entry * (1 + 3%), i.e. above round-trip costs
+  max_hold_minutes: 0                   # 0 = off
+  max_concurrent_positions: 4
+  daily_loss_limit_pct: 15.0            # kill switch: close all + no new entries until next day (Asia/Manila)
+  no_reentry_after_stop: true
+  no_averaging_down: true
+
+timezone: Asia/Manila
+
+# ---------------------------------------------------------------- multi-market
+# The settings above are the MEME desk. Futures and forex are separate paper accounts on the same 6-role core.
+markets: {meme: true, futures: true, forex: true}     # enable flags (all PAPER)
+
+futures:                     # Hyperliquid perps, public info API (no account)
+  starting_equity_usd: 280.0
+  db_path: futures.db
+  log_path: futures.log
+  loop_interval_sec: 90
+  instruments: [BTC, ETH, SOL, XRP, DOGE, HYPE]
+  filter:
+    max_data_age_min: 20
+    max_spread_bps: 5            # top-of-book spread from l2Book
+    min_atr_pct: 0.15            # ATR(14) on 15m as % of price; below = dead market
+    min_adx: 20                  # ADX(14) on 1h; below = chop
+    max_abs_funding_pct_hourly: 0.01   # |funding| above 0.01%/h (~88% APR) = crowded/extreme
+    blackout_utc: []             # manual news windows, e.g. ["12:25-12:45"] on CPI/FOMC days
+  analyst:
+    min_score: 0.6
+    weights: {htf_trend: 0.30, ltf_align: 0.20, setup: 0.30, momentum: 0.20}
+  executor:
+    risk_per_trade_pct: 1.0      # equity risked to the stop
+    max_leverage: 3              # total notional cap = 3x equity
+    min_notional_usd: 10
+    slippage_bps: 2
+    fee_bps: 4.5                 # Hyperliquid base taker fee
+  risk:
+    stop_atr_mult: 1.5           # hard stop = 1.5 ATR(15m) from entry
+    trail_activate_r: 1.0        # trailing take-profit starts after +1R
+    trail_atr_mult: 2.0          # trail 2 ATR behind the best price
+    max_hold_hours: 0
+    max_concurrent_positions: 3
+    reentry_cooldown_min: 120    # no revenge re-entry after a stop
+    daily_loss_limit_pct: 5.0
+
+forex:                       # Yahoo Finance keyless chart API (near-real-time, not tick data)
+  starting_equity_usd: 280.0
+  db_path: forex.db
+  log_path: forex.log
+  loop_interval_sec: 90
+  instruments: [EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, XAUUSD]
+  yahoo_tickers: {XAUUSD: "GC=F"}   # gold: COMEX futures as proxy (spot XAUUSD=X not served keyless)
+  assumed_spread_bps: {EURUSD: 0.8, GBPUSD: 1.2, USDJPY: 1.0, AUDUSD: 1.3, USDCAD: 1.5, USDCHF: 1.5, XAUUSD: 3.0}
+  filter:
+    max_data_age_min: 30
+    max_spread_bps: 3.5
+    min_atr_pct: 0.03
+    min_adx: 20
+    blackout_utc: []             # e.g. ["12:25-12:45"] for NFP/CPI (no keyless news calendar wired in)
+  analyst:
+    min_score: 0.6
+    weights: {htf_trend: 0.30, ltf_align: 0.20, setup: 0.30, momentum: 0.20}
+  executor:
+    risk_per_trade_pct: 1.0
+    max_leverage: 3
+    min_notional_usd: 10
+    slippage_bps: 1.0            # half-spread + slippage per side
+    fee_bps: 0.0
+  risk:
+    stop_atr_mult: 1.5
+    trail_activate_r: 1.0
+    trail_atr_mult: 2.0
+    max_hold_hours: 0
+    max_concurrent_positions: 3
+    reentry_cooldown_min: 120
+    daily_loss_limit_pct: 5.0
